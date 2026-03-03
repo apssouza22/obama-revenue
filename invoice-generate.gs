@@ -8,6 +8,7 @@ function onOpen() {
 const PREVIEW_SHEET_NAME = "invoice-preview";
 const TEMPLATE_SHEET_NAME = "invoice-template";
 const INVOICE_FOLDER_NAME = "Invoices";
+const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
 
 const PREVIEW_COL = {
   CLIENT: 0,
@@ -45,19 +46,28 @@ function generateInvoices() {
   const rootFolder = getOrCreateInvoiceFolder(ss);
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
   const generatedFiles = [];
+  const invoiceRecords = [];
 
   for (const clientName of clientNames) {
     const clientData = clientGroups[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const invoiceSheet = createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period);
+    const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period);
     SpreadsheetApp.flush();
 
     const file = exportSheetAsPdf(ss, invoiceSheet, clientFolder, clientName, timestamp);
     generatedFiles.push(file);
 
+    invoiceRecords.push({
+      client: clientName,
+      invoiceNumber: invoiceNumber,
+      total: clientData.total,
+      dueDate: dueDate,
+    });
+
     ss.deleteSheet(invoiceSheet);
   }
 
+  updateReconciliationSheet(ss, invoiceRecords);
   showDownloadLinks(rootFolder, generatedFiles);
 }
 
@@ -112,7 +122,7 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, pe
 
   populateLineItems(invoiceSheet, clientData);
 
-  return invoiceSheet;
+  return { sheet: invoiceSheet, invoiceNumber, dueDate };
 }
 
 function findTableBoundaries(sheet) {
@@ -182,6 +192,29 @@ function updateTotalDue(sheet, colMap, totalValue) {
       break;
     }
   }
+}
+
+function updateReconciliationSheet(ss, invoiceRecords) {
+  let reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
+  const tz = Session.getScriptTimeZone();
+
+  if (!reconSheet) {
+    reconSheet = ss.insertSheet(RECONCILIATION_SHEET_NAME);
+    const headers = ["Client", "Invoice Number", "Total", "Due Date", "Status"];
+    reconSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+    reconSheet.setFrozenRows(1);
+  }
+
+  const newRows = invoiceRecords.map(record => [
+    record.client,
+    record.invoiceNumber,
+    record.total,
+    Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy"),
+    "Pending",
+  ]);
+
+  const lastRow = Math.max(reconSheet.getLastRow(), 1);
+  reconSheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
 }
 
 function exportSheetAsPdf(ss, sheet, folder, clientName, timestamp) {
