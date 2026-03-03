@@ -7,6 +7,13 @@ function onOpen() {
   .addSeparator()
   .addItem('Generate Monthly', 'generatePreviewMonthly')
   .addToUi();
+
+  SpreadsheetApp.getUi()
+  .createMenu('Reconciliation Tools')
+  .addItem('Reconcile Bank Statements', 'reconcileBankStatements')
+  .addSeparator()
+  .addItem('Update Paid Invoices', 'updatePaidInvoices')
+  .addToUi();
 }
 
 function generatePreviewAdHoc() {
