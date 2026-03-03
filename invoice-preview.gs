@@ -1,30 +1,27 @@
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('My Tools')
-    .addItem('Gerar invoice', 'generateInvoicePreview')
+    .createMenu('Invoice Preview Tools')
+    .addItem('Generate Preview Ad Hoc', 'generatePreviewAdHoc')
     .addSeparator()
-    .addItem('Gerar Preview Avulso', 'gerarPreviewAdHoc')
+    .addItem('Generate Preview Weekly ', 'generatePreviewWeekly')
     .addSeparator()
-    .addItem('Gerar Preview Semanal ', 'gerarPreviewWeekly')
-    .addSeparator()
-    .addItem('Gerar Preview Mensal', 'gerarPreviewMontly')
+    .addItem('Generate Preview Monthly', 'generatePreviewMonthly')
     .addToUi();
 }
 
-function gerarPreviewAdHoc() {
+function generatePreviewAdHoc() {
   generateInvoicePreview("adhoc")
 }
 
 
-function gerarPreviewWeekly() {
+function generatePreviewWeekly() {
   generateInvoicePreview("weekly")
 }
 
 
-function gerarPreviewMontly() {
-  generateInvoicePreview("montly")
+function generatePreviewMonthly() {
+  generateInvoicePreview("monthly")
 }
-
 
 
 const SOURCE_SHEET_NAME = "worksheet";
@@ -34,12 +31,12 @@ const STATUS_REVIEWING = "Reviewing";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
 const COL = {
-  CLIENTE: 0,
-  TIPO_PAGAMENTO: 1,
-  DESCRICAO: 2,
-  PRECO: 3,
+  CLIENT: 0,
+  PAYMENT_FREQUENCY: 1,
+  DESCRIPTION: 2,
+  PRICE: 3,
   STATUS: 4,
-  DATA_EXECUCAO: 5,
+  EXECUTION_DATE: 5,
 };
 
 function generateInvoicePreview(tipoPagamento) {
@@ -68,7 +65,7 @@ function generateInvoicePreview(tipoPagamento) {
   const executedRows = rows.filter(
     (r) =>
       String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED &&
-      String(r[COL.TIPO_PAGAMENTO]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
+      String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
   );
 
   if (executedRows.length === 0) {
@@ -89,9 +86,9 @@ function groupByClient(rows) {
   const clients = {};
 
   for (const row of rows) {
-    const client = String(row[COL.CLIENTE]).trim();
-    const description = String(row[COL.DESCRICAO]).trim();
-    const price = Number(row[COL.PRECO]) || 0;
+    const client = String(row[COL.CLIENT]).trim();
+    const description = String(row[COL.DESCRIPTION]).trim();
+    const price = Number(row[COL.PRICE]) || 0;
 
     if (!clients[client]) {
       clients[client] = {};
@@ -168,7 +165,7 @@ function updateStatusToReviewing(source, data, tipoPagamento) {
   for (let i = 1; i < data.length; i++) {
     if (
       String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED &&
-      String(data[i][COL.TIPO_PAGAMENTO]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
+      String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
     ) {
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_REVIEWING);
     }
