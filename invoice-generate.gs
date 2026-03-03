@@ -33,6 +33,7 @@ function generateInvoices() {
   }
 
   const previewData = previewSheet.getDataRange().getValues();
+  const period = String(previewSheet.getRange("B1").getValue()).trim();
   const clientGroups = parsePreviewData(previewData);
   const clientNames = Object.keys(clientGroups);
 
@@ -48,7 +49,7 @@ function generateInvoices() {
   for (const clientName of clientNames) {
     const clientData = clientGroups[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const invoiceSheet = createInvoiceFromTemplate(ss, templateSheet, clientName, clientData);
+    const invoiceSheet = createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period);
     SpreadsheetApp.flush();
 
     const file = exportSheetAsPdf(ss, invoiceSheet, clientFolder, clientName, timestamp);
@@ -63,7 +64,15 @@ function generateInvoices() {
 function parsePreviewData(data) {
   const clients = {};
 
-  for (let i = 1; i < data.length; i++) {
+  let headerIndex = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (String(data[i][PREVIEW_COL.CLIENT]).trim().toUpperCase() === "CLIENT") {
+      headerIndex = i;
+      break;
+    }
+  }
+
+  for (let i = headerIndex + 1; i < data.length; i++) {
     const client = String(data[i][PREVIEW_COL.CLIENT]).trim();
     const description = String(data[i][PREVIEW_COL.DESCRIPTION]).trim();
     const units = Number(data[i][PREVIEW_COL.UNITS]) || 0;
@@ -83,7 +92,7 @@ function parsePreviewData(data) {
   return clients;
 }
 
-function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData) {
+function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period) {
   const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
   const existing = ss.getSheetByName(sheetName);
   if (existing) ss.deleteSheet(existing);
@@ -99,6 +108,7 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData) {
   invoiceSheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(clientName);
   invoiceSheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(Utilities.formatDate(dueDate, tz, "dd/MM/yyyy"));
   invoiceSheet.createTextFinder("{{INVOICE_NUMBER}}").replaceAllWith(invoiceNumber);
+  invoiceSheet.createTextFinder("{{PERIOD}}").replaceAllWith(period || "");
 
   populateLineItems(invoiceSheet, clientData);
 
@@ -220,7 +230,7 @@ function showDownloadLinks(folder, files) {
   html += '</ul></div>';
 
   SpreadsheetApp.getUi().showModalDialog(
-    HtmlService.createHtmlOutput(html).setWidth(400).setHeight(300),
+    HtmlService.createHtmlOutput(html).setWidth(600).setHeight(300),
     "Invoices Generated"
   );
 }

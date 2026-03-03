@@ -1,12 +1,12 @@
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('Invoice Preview Tools')
-    .addItem('Generate Preview Ad Hoc', 'generatePreviewAdHoc')
-    .addSeparator()
-    .addItem('Generate Preview Weekly ', 'generatePreviewWeekly')
-    .addSeparator()
-    .addItem('Generate Preview Monthly', 'generatePreviewMonthly')
-    .addToUi();
+  .createMenu('Invoice Tools')
+  .addItem('Generate Ad Hoc', 'generatePreviewAdHoc')
+  .addSeparator()
+  .addItem('Generate Weekly ', 'generatePreviewWeekly')
+  .addSeparator()
+  .addItem('Generate Monthly', 'generatePreviewMonthly')
+  .addToUi();
 }
 
 function generatePreviewAdHoc() {
@@ -27,7 +27,7 @@ function generatePreviewMonthly() {
 const SOURCE_SHEET_NAME = "worksheet";
 const OUTPUT_SHEET_NAME = "invoice-preview";
 const STATUS_EXECUTED = "executed";
-const STATUS_REVIEWING = "Reviewing";
+const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
 const COL = {
@@ -47,39 +47,41 @@ function generateInvoicePreview(tipoPagamento) {
     return;
   }
 
+  const fromDate = source.getRange("K3").getValue();
+  const toDate = source.getRange("L3").getValue();
+  const hasDateFilter = fromDate instanceof Date && toDate instanceof Date;
+
   const data = source.getDataRange().getValues();
   const rows = data.slice(1);
 
-  const hasReviewing = rows.some(
-    (r) =>
-      String(r[COL.STATUS]).trim().toLowerCase() === STATUS_REVIEWING.toLowerCase()
-  );
+  const executedRows = rows.filter((r) => {
+    const statusMatch = String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
+    const freqMatch = String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase();
 
-  if (hasReviewing) {
-    SpreadsheetApp.getUi().alert(
-      `There are items in "${STATUS_REVIEWING}" status. Please resolve them before generating a new preview.`
-    );
-    return;
-  }
+    if (!statusMatch || !freqMatch) return false;
 
-  const executedRows = rows.filter(
-    (r) =>
-      String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED &&
-      String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
-  );
+    if (hasDateFilter) {
+      const execDate = r[COL.EXECUTION_DATE];
+      if (!(execDate instanceof Date)) return false;
+      return execDate >= fromDate && execDate <= toDate;
+    }
+
+    return true;
+  });
 
   if (executedRows.length === 0) {
-    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${tipoPagamento}".`);
+    const periodMsg = hasDateFilter
+        ? ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`
+        : "";
+    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${tipoPagamento}"${periodMsg}.`);
     return;
   }
 
   const grouped = groupByClient(executedRows);
-  writePreInvoiceSheet(ss, grouped);
-  updateStatusToReviewing(source, data, tipoPagamento);
-
-  SpreadsheetApp.getUi().alert(
-    `Done! Pre-invoice generated for ${Object.keys(grouped).length} client(s).`
-  );
+  const period = hasDateFilter ? { from: fromDate, to: toDate } : null;
+  writePreInvoiceSheet(ss, grouped, period);
+  updateStatusToSent(source, data, tipoPagamento);
+  generateInvoices();
 }
 
 function groupByClient(rows) {
@@ -104,7 +106,7 @@ function groupByClient(rows) {
   return clients;
 }
 
-function writePreInvoiceSheet(ss, grouped) {
+function writePreInvoiceSheet(ss, grouped, period) {
   let sheet = ss.getSheetByName(OUTPUT_SHEET_NAME);
 
   if (sheet) {
@@ -113,12 +115,25 @@ function writePreInvoiceSheet(ss, grouped) {
     sheet = ss.insertSheet(OUTPUT_SHEET_NAME);
   }
 
+  let startRow = 1;
+
+  if (period) {
+    sheet.getRange(1, 1).setValue("Period:");
+    sheet.getRange(1, 2).setValue(
+        `${period.from.toLocaleDateString()} – ${period.to.toLocaleDateString()}`
+    );
+    const periodRange = sheet.getRange(1, 1, 1, 2);
+    periodRange.setFontWeight("bold");
+    periodRange.setFontSize(11);
+    startRow = 3;
+  }
+
   const headerRow = ["Client", "Description", "Units", "Price", "Total"];
-  sheet.appendRow(headerRow);
+  sheet.getRange(startRow, 1, 1, headerRow.length).setValues([headerRow]);
 
   const outputRows = [];
   const clientTotalRowIndices = [];
-  let currentRow = 2;
+  let currentRow = startRow + 1;
 
   for (const [client, items] of Object.entries(grouped)) {
     let clientTotal = 0;
@@ -136,20 +151,20 @@ function writePreInvoiceSheet(ss, grouped) {
   }
 
   if (outputRows.length > 0) {
-    sheet.getRange(2, 1, outputRows.length, 5).setValues(outputRows);
+    sheet.getRange(startRow + 1, 1, outputRows.length, 5).setValues(outputRows);
   }
 
-  formatSheet(sheet, outputRows.length, clientTotalRowIndices);
+  formatSheet(sheet, startRow, outputRows.length, clientTotalRowIndices);
 }
 
-function formatSheet(sheet, totalRows, clientTotalRowIndices) {
-  const headerRange = sheet.getRange(1, 1, 1, 5);
+function formatSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
+  const headerRange = sheet.getRange(headerRow, 1, 1, 5);
   headerRange.setFontWeight("bold");
   headerRange.setBackground("#4a86c8");
   headerRange.setFontColor("#ffffff");
 
   if (totalRows > 0) {
-    sheet.getRange(2, 4, totalRows, 2).setNumberFormat("$#,##0.00");
+    sheet.getRange(headerRow + 1, 4, totalRows, 2).setNumberFormat("$#,##0.00");
   }
 
   for (const rowIdx of clientTotalRowIndices) {
@@ -161,13 +176,13 @@ function formatSheet(sheet, totalRows, clientTotalRowIndices) {
   sheet.autoResizeColumns(1, 5);
 }
 
-function updateStatusToReviewing(source, data, tipoPagamento) {
+function updateStatusToSent(source, data, tipoPagamento) {
   for (let i = 1; i < data.length; i++) {
     if (
-      String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED &&
-      String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
+        String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED &&
+        String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
     ) {
-      source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_REVIEWING);
+      source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
     }
   }
 }
