@@ -9,7 +9,14 @@ function onOpen() {
   .addToUi();
 }
 
+function buildClientOptions() {
+  return getClients()
+    .map(c => '<option value="' + c.clientName + '">' + c.clientName + '</option>')
+    .join("");
+}
+
 function promptUserInput() {
+  const clientOptions = buildClientOptions();
   const html = HtmlService.createHtmlOutput(`
     <style>
       body { font-family: Arial, sans-serif; padding: 16px; }
@@ -21,6 +28,12 @@ function promptUserInput() {
       .btn-primary:hover { background: #3a6fa8; }
       #error { color: #c00; font-size: 12px; display: none; margin-bottom: 8px; }
     </style>
+
+    <label for="client">Client</label>
+    <select id="client">
+      <option value="all">All Clients</option>
+      ${clientOptions}
+    </select>
 
     <label for="tipoPagamento">Payment Frequency</label>
     <select id="tipoPagamento">
@@ -45,6 +58,7 @@ function promptUserInput() {
 
     <script>
       function submitForm() {
+        var client = document.getElementById('client').value;
         var tipo = document.getElementById('tipoPagamento').value;
         var from = document.getElementById('fromDate').value;
         var to = document.getElementById('toDate').value;
@@ -64,20 +78,20 @@ function promptUserInput() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .processInvoiceWithDates(tipo, from, to);
+          .processInvoiceWithDates(client, tipo, from, to);
       }
     </script>
   `)
   .setWidth(320)
-  .setHeight(310);
+  .setHeight(360);
 
   SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
 
-function processInvoiceWithDates(tipoPagamento, fromDateStr, toDateStr) {
+function processInvoiceWithDates(selectedClient, tipoPagamento, fromDateStr, toDateStr) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
-  generateInvoicePreview(tipoPagamento, fromDate, toDate);
+  generateInvoicePreview(selectedClient, tipoPagamento, fromDate, toDate);
 }
 
 
@@ -130,7 +144,7 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
   return true;
 }
 
-function generateInvoicePreview(paymentType, fromDate, toDate) {
+function generateInvoicePreview(selectedClient, paymentType, fromDate, toDate) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
   if (!source) {
@@ -140,12 +154,14 @@ function generateInvoicePreview(paymentType, fromDate, toDate) {
 
   const data = source.getDataRange().getValues();
   const rows = data.slice(1);
+  const filterAllClients = selectedClient === "all";
 
   const executedRows = rows.filter((r) => {
     const statusMatch = String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
     const freqMatch = String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === paymentType.trim().toLowerCase();
+    const clientMatch = filterAllClients || String(r[COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
 
-    if (!statusMatch || !freqMatch) return false;
+    if (!statusMatch || !freqMatch || !clientMatch) return false;
 
     const execDate = r[COL.EXECUTION_DATE];
     if (!(execDate instanceof Date)) return false;
@@ -154,17 +170,18 @@ function generateInvoicePreview(paymentType, fromDate, toDate) {
 
   if (executedRows.length === 0) {
     const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
-    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${paymentType}"${periodMsg}.`);
+    const clientMsg = filterAllClients ? "" : ` for client "${selectedClient}"`;
+    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${paymentType}"${clientMsg}${periodMsg}.`);
     return;
   }
 
   const grouped = groupByClient(executedRows);
-  if(checkExistingInvoices(grouped, fromDate, toDate)){
+  if (checkExistingInvoices(grouped, fromDate, toDate)) {
     return;
   }
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
-  updateStatusToSent(source, data, paymentType, fromDate, toDate);
+  updateStatusToSent(source, data, selectedClient, paymentType, fromDate, toDate);
   generateInvoices();
 }
 
@@ -258,14 +275,17 @@ function formatSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
   sheet.autoResizeColumns(1, 5);
 }
 
-function updateStatusToSent(source, data, tipoPagamento, fromDate, toDate) {
+function updateStatusToSent(source, data, selectedClient, tipoPagamento, fromDate, toDate) {
+  const filterAllClients = selectedClient === "all";
+
   for (let i = 1; i < data.length; i++) {
     const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
     const freqMatch = String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase();
+    const clientMatch = filterAllClients || String(data[i][COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
     const execDate = data[i][COL.EXECUTION_DATE];
     const dateMatch = execDate instanceof Date && execDate >= fromDate && execDate <= toDate;
 
-    if (statusMatch && freqMatch && dateMatch) {
+    if (statusMatch && freqMatch && clientMatch && dateMatch) {
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
     }
   }
