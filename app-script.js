@@ -1,33 +1,76 @@
 function onOpen() {
   SpreadsheetApp.getUi()
-  .createMenu('Invoice Tools')
-  .addItem('Generate Ad Hoc', 'generatePreviewAdHoc')
+  .createMenu('Obama Tools')
+  .addItem('Generate Invoice', 'promptUserInput')
   .addSeparator()
-  .addItem('Generate Weekly ', 'generatePreviewWeekly')
-  .addSeparator()
-  .addItem('Generate Monthly', 'generatePreviewMonthly')
-  .addToUi();
-
-  SpreadsheetApp.getUi()
-  .createMenu('Reconciliation Tools')
   .addItem('Reconcile Bank Statements', 'reconcileBankStatements')
   .addSeparator()
   .addItem('Update Paid Invoices', 'updatePaidInvoices')
   .addToUi();
 }
 
-function generatePreviewAdHoc() {
-  generateInvoicePreview("adhoc")
+function promptUserInput() {
+  const html = HtmlService.createHtmlOutput(`
+    <style>
+      body { font-family: Arial, sans-serif; padding: 16px; }
+      label { display: block; margin-bottom: 4px; font-weight: bold; font-size: 13px; }
+      select, input[type="date"] { width: 100%; padding: 8px; margin-bottom: 16px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box; }
+      .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+      button { padding: 8px 20px; font-size: 13px; border-radius: 4px; cursor: pointer; border: 1px solid #ccc; }
+      .btn-primary { background: #4a86c8; color: #fff; border: none; }
+      .btn-primary:hover { background: #3a6fa8; }
+      #error { color: #c00; font-size: 12px; display: none; margin-bottom: 8px; }
+    </style>
+
+    <label for="tipoPagamento">Payment Frequency</label>
+    <select id="tipoPagamento">
+      <option value="">-- Select --</option>
+      <option value="adhoc">Ad Hoc</option>
+      <option value="weekly">Weekly</option>
+      <option value="monthly">Monthly</option>
+    </select>
+
+    <label for="fromDate">From Date</label>
+    <input type="date" id="fromDate" />
+
+    <label for="toDate">To Date</label>
+    <input type="date" id="toDate" />
+
+    <div id="error"></div>
+
+    <div class="actions">
+      <button onclick="google.script.host.close()">Cancel</button>
+      <button class="btn-primary" onclick="submitForm()">Generate</button>
+    </div>
+
+    <script>
+      function submitForm() {
+        var tipo = document.getElementById('tipoPagamento').value;
+        var from = document.getElementById('fromDate').value;
+        var to = document.getElementById('toDate').value;
+        if (!tipo || !from || !to) {
+          var el = document.getElementById('error');
+          el.textContent = 'Please fill in all fields.';
+          el.style.display = 'block';
+          return;
+        }
+        google.script.run
+          .withSuccessHandler(function() { google.script.host.close(); })
+          .withFailureHandler(function(e) { alert(e.message); })
+          .processInvoiceWithDates(tipo, from, to);
+      }
+    </script>
+  `)
+  .setWidth(320)
+  .setHeight(310);
+
+  SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
 
-
-function generatePreviewWeekly() {
-  generateInvoicePreview("weekly")
-}
-
-
-function generatePreviewMonthly() {
-  generateInvoicePreview("monthly")
+function processInvoiceWithDates(tipoPagamento, fromDateStr, toDateStr) {
+  const fromDate = new Date(fromDateStr + "T00:00:00");
+  const toDate = new Date(toDateStr + "T23:59:59");
+  generateInvoicePreview(tipoPagamento, fromDate, toDate);
 }
 
 
@@ -46,19 +89,11 @@ const COL = {
   EXECUTION_DATE: 5,
 };
 
-function generateInvoicePreview(tipoPagamento) {
+function generateInvoicePreview(tipoPagamento, fromDate, toDate) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
   if (!source) {
     SpreadsheetApp.getUi().alert(`Sheet "${SOURCE_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const fromDate = source.getRange("K3").getValue();
-  const toDate = source.getRange("L3").getValue();
-
-  if (!(fromDate instanceof Date) || !(toDate instanceof Date)) {
-    SpreadsheetApp.getUi().alert("Please provide valid From and To dates in cells K3 and L3.");
     return;
   }
 
@@ -85,7 +120,7 @@ function generateInvoicePreview(tipoPagamento) {
   const grouped = groupByClient(executedRows);
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
-  updateStatusToSent(source, data, tipoPagamento);
+  updateStatusToSent(source, data, tipoPagamento, fromDate, toDate);
   generateInvoices();
 }
 
@@ -181,12 +216,14 @@ function formatSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
   sheet.autoResizeColumns(1, 5);
 }
 
-function updateStatusToSent(source, data, tipoPagamento) {
+function updateStatusToSent(source, data, tipoPagamento, fromDate, toDate) {
   for (let i = 1; i < data.length; i++) {
-    if (
-        String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED &&
-        String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase()
-    ) {
+    const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
+    const freqMatch = String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase();
+    const execDate = data[i][COL.EXECUTION_DATE];
+    const dateMatch = execDate instanceof Date && execDate >= fromDate && execDate <= toDate;
+
+    if (statusMatch && freqMatch && dateMatch) {
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
     }
   }
