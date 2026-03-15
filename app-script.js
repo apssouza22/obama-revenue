@@ -1,6 +1,6 @@
 function onOpen() {
   SpreadsheetApp.getUi()
-  .createMenu('Obama Tools')
+  .createMenu('Obama Finance')
   .addItem('Generate Invoice', 'promptUserInput')
   .addSeparator()
   .addItem('Reconcile Bank Statements', 'reconcileBankStatements')
@@ -40,7 +40,7 @@ function promptUserInput() {
 
     <div class="actions">
       <button onclick="google.script.host.close()">Cancel</button>
-      <button class="btn-primary" onclick="submitForm()">Generate</button>
+      <button id="btnGenerate" class="btn-primary" onclick="submitForm()">Generate</button>
     </div>
 
     <script>
@@ -54,9 +54,16 @@ function promptUserInput() {
           el.style.display = 'block';
           return;
         }
+        var btn = document.getElementById('btnGenerate');
+        btn.textContent = 'Generating..';
+        btn.disabled = true;
         google.script.run
           .withSuccessHandler(function() { google.script.host.close(); })
-          .withFailureHandler(function(e) { alert(e.message); })
+          .withFailureHandler(function(e) {
+            alert(e.message);
+            btn.textContent = 'Generate';
+            btn.disabled = false;
+          })
           .processInvoiceWithDates(tipo, from, to);
       }
     </script>
@@ -89,7 +96,41 @@ const COL = {
   EXECUTION_DATE: 5,
 };
 
-function generateInvoicePreview(tipoPagamento, fromDate, toDate) {
+function formatPeriod(fromDate, toDate) {
+  const tz = Session.getScriptTimeZone();
+  return Utilities.formatDate(fromDate, tz, "dd/MM/yyyy") + " – " + Utilities.formatDate(toDate, tz, "dd/MM/yyyy");
+}
+
+function checkExistingInvoices(grouped, fromDate, toDate) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
+  if (!reconSheet) return false;
+
+  const data = reconSheet.getDataRange().getValues();
+  const periodStr = formatPeriod(fromDate, toDate);
+  const clientNames = new Set(Object.keys(grouped).map(c => c.toLowerCase()));
+
+  const duplicates = [];
+  for (let i = 1; i < data.length; i++) {
+    const client = String(data[i][RECONCILIATION_COL.CLIENT]).trim();
+    const period = String(data[i][RECONCILIATION_COL.PERIOD]).trim();
+
+    if (clientNames.has(client.toLowerCase()) && period === periodStr) {
+      duplicates.push(client);
+    }
+  }
+
+  if (duplicates.length === 0) return false;
+
+  const uniqueClients = [...new Set(duplicates)];
+  SpreadsheetApp.getUi().alert(
+    "Invoices already exist for the following clients in period " + periodStr + ":\n\n" +
+    uniqueClients.join("\n")
+  );
+  return true;
+}
+
+function generateInvoicePreview(paymentType, fromDate, toDate) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
   if (!source) {
@@ -102,7 +143,7 @@ function generateInvoicePreview(tipoPagamento, fromDate, toDate) {
 
   const executedRows = rows.filter((r) => {
     const statusMatch = String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
-    const freqMatch = String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase();
+    const freqMatch = String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === paymentType.trim().toLowerCase();
 
     if (!statusMatch || !freqMatch) return false;
 
@@ -113,14 +154,17 @@ function generateInvoicePreview(tipoPagamento, fromDate, toDate) {
 
   if (executedRows.length === 0) {
     const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
-    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${tipoPagamento}"${periodMsg}.`);
+    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${paymentType}"${periodMsg}.`);
     return;
   }
 
   const grouped = groupByClient(executedRows);
+  if(checkExistingInvoices(grouped, fromDate, toDate)){
+    return;
+  }
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
-  updateStatusToSent(source, data, tipoPagamento, fromDate, toDate);
+  updateStatusToSent(source, data, paymentType, fromDate, toDate);
   generateInvoices();
 }
 
@@ -159,9 +203,7 @@ function writePreInvoiceSheet(ss, grouped, period) {
 
   if (period) {
     sheet.getRange(1, 1).setValue("Period:");
-    sheet.getRange(1, 2).setValue(
-        `${period.from.toLocaleDateString()} – ${period.to.toLocaleDateString()}`
-    );
+    sheet.getRange(1, 2).setValue(formatPeriod(period.from, period.to));
     const periodRange = sheet.getRange(1, 1, 1, 2);
     periodRange.setFontWeight("bold");
     periodRange.setFontSize(11);
@@ -301,7 +343,7 @@ function generateInvoices() {
     ss.deleteSheet(invoiceSheet);
   }
 
-  updateReconciliationSheet(ss, invoiceRecords);
+  updateReconciliationSheet(ss, invoiceRecords, period);
   showDownloadLinks(rootFolder, generatedFiles);
 }
 
@@ -336,6 +378,11 @@ function parsePreviewData(data) {
   return clients;
 }
 
+function getDueDate() {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
+}
+
 function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period) {
   const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
   const existing = ss.getSheetByName(sheetName);
@@ -346,7 +393,7 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, pe
 
   const now = new Date();
   const tz = Session.getScriptTimeZone();
-  const dueDate = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const dueDate = getDueDate();
   const invoiceNumber = Utilities.formatDate(now, tz, "yyyyMMdd") + String(Math.floor(Math.random() * 100) + 1);
 
   invoiceSheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(clientName);
@@ -428,13 +475,13 @@ function updateTotalDue(sheet, colMap, totalValue) {
   }
 }
 
-function updateReconciliationSheet(ss, invoiceRecords) {
+function updateReconciliationSheet(ss, invoiceRecords, period) {
   let reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
   const tz = Session.getScriptTimeZone();
 
   if (!reconSheet) {
     reconSheet = ss.insertSheet(RECONCILIATION_SHEET_NAME);
-    const headers = ["Client", "Invoice Number", "Total", "Due Date", "Status"];
+    const headers = ["Client", "Invoice Number", "Period", "Total", "Due Date", "Status"];
     reconSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
     reconSheet.setFrozenRows(1);
   }
@@ -442,6 +489,7 @@ function updateReconciliationSheet(ss, invoiceRecords) {
   const newRows = invoiceRecords.map(record => [
     record.client,
     record.invoiceNumber,
+    period,
     record.total,
     Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy"),
     "Pending",
@@ -560,10 +608,11 @@ const STATUS_PAID = "Paid";
 const RECONCILIATION_COL = {
   CLIENT: 0,
   INVOICE_NUMBER: 1,
-  TOTAL: 2,
-  DUE_DATE: 3,
-  STATUS: 4,
-  DATE: 5,
+  PERIOD: 2,
+  TOTAL: 3,
+  DUE_DATE: 4,
+  STATUS: 5,
+  DATE: 6,
 };
 
 function getPendingInvoices() {
