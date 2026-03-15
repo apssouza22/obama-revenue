@@ -510,12 +510,13 @@ function getClients() {
 const BANK_STATEMENT_SHEET_NAME = "bank-statement";
 
 const BANK_STATEMENT_COL = {
-  DESCRIPTION: 0,
-  AMOUNT: 1,
-  DATE: 2,
+  DATE: 0,
+  DESCRIPTION: 1,
+  AMOUNT: 2,
   INVOICE_NUMBER: 3,
   CLIENT: 4,
 };
+
 
 const STATUS_PENDING = "pending";
 const STATUS_PAID = "Paid";
@@ -526,6 +527,7 @@ const RECONCILIATION_COL = {
   TOTAL: 2,
   DUE_DATE: 3,
   STATUS: 4,
+  DATE: 5,
 };
 
 function getPendingInvoices() {
@@ -549,6 +551,43 @@ function getPendingInvoices() {
     dueDate: row[RECONCILIATION_COL.DUE_DATE],
     status: String(row[RECONCILIATION_COL.STATUS]).trim(),
   }));
+}
+
+const COLOR_FULL_MATCH = "#b6d7a8";
+const COLOR_PARTIAL_MATCH = "#ffe599";
+
+function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) {
+  const totalCols = Object.keys(BANK_STATEMENT_COL).length;
+
+  for (let i = 1; i < bankData.length; i++) {
+    const description = String(bankData[i][BANK_STATEMENT_COL.DESCRIPTION]).trim();
+    const amount = Number(bankData[i][BANK_STATEMENT_COL.AMOUNT]) || 0;
+
+    if (!description) continue;
+
+    const fullMatch = invoicesWithPaymentId.find(inv =>
+      inv.paymentIdentification &&
+      description.toLowerCase().includes(inv.paymentIdentification.toLowerCase()) &&
+      amount === inv.total
+    );
+
+    if (fullMatch) {
+      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.INVOICE_NUMBER + 1).setValue(fullMatch.invoiceNumber);
+      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.CLIENT + 1).setValue(fullMatch.client);
+      bankSheet.getRange(i + 1, 1, 1, totalCols).setBackground(COLOR_FULL_MATCH);
+      continue;
+    }
+
+    const descriptionMatch = invoicesWithPaymentId.find(inv =>
+      inv.paymentIdentification &&
+      description.toLowerCase().includes(inv.paymentIdentification.toLowerCase())
+    );
+
+    if (descriptionMatch) {
+      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.CLIENT + 1).setValue(descriptionMatch.client);
+      bankSheet.getRange(i + 1, 1, 1, totalCols).setBackground(COLOR_PARTIAL_MATCH);
+    }
+  }
 }
 
 function reconcileBankStatements() {
@@ -580,23 +619,7 @@ function reconcileBankStatements() {
 
   const bankData = bankSheet.getDataRange().getValues();
 
-  for (let i = 1; i < bankData.length; i++) {
-    const description = String(bankData[i][BANK_STATEMENT_COL.DESCRIPTION]).trim();
-    const amount = Number(bankData[i][BANK_STATEMENT_COL.AMOUNT]) || 0;
-
-    if (!description) continue;
-
-    const matchedInvoice = invoicesWithPaymentId.find(inv =>{
-          return inv.paymentIdentification &&
-              description.toLowerCase().includes(inv.paymentIdentification.toLowerCase()) && amount === inv.total;
-        }
-    );
-
-    if (matchedInvoice) {
-      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.INVOICE_NUMBER + 1).setValue(matchedInvoice.invoiceNumber);
-      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.CLIENT + 1).setValue(matchedInvoice.client);
-    }
-  }
+  updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet);
 }
 
 function updatePaidInvoices() {
@@ -610,11 +633,14 @@ function updatePaidInvoices() {
 
   const bankData = bankSheet.getDataRange().getValues();
   const paidInvoiceNumbers = new Set();
+  const invoicesPayment = new Map()
 
   for (let i = 1; i < bankData.length; i++) {
     const invoiceNumber = String(bankData[i][BANK_STATEMENT_COL.INVOICE_NUMBER]).trim();
+    const payDate = String(bankData[i][BANK_STATEMENT_COL.DATE]).trim();
     if (invoiceNumber) {
       paidInvoiceNumbers.add(invoiceNumber);
+      invoicesPayment.set(invoiceNumber, payDate)
     }
   }
 
@@ -635,6 +661,7 @@ function updatePaidInvoices() {
 
     if (status === STATUS_PENDING && paidInvoiceNumbers.has(invoiceNumber)) {
       reconSheet.getRange(i + 1, RECONCILIATION_COL.STATUS + 1).setValue(STATUS_PAID);
+      reconSheet.getRange(i + 1, RECONCILIATION_COL.DATE + 1).setValue(invoicesPayment.get(invoiceNumber));
     }
   }
 }
