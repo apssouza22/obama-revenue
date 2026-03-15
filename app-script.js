@@ -56,7 +56,11 @@ function generateInvoicePreview(tipoPagamento) {
 
   const fromDate = source.getRange("K3").getValue();
   const toDate = source.getRange("L3").getValue();
-  const hasDateFilter = fromDate instanceof Date && toDate instanceof Date;
+
+  if (!(fromDate instanceof Date) || !(toDate instanceof Date)) {
+    SpreadsheetApp.getUi().alert("Please provide valid From and To dates in cells K3 and L3.");
+    return;
+  }
 
   const data = source.getDataRange().getValues();
   const rows = data.slice(1);
@@ -67,25 +71,19 @@ function generateInvoicePreview(tipoPagamento) {
 
     if (!statusMatch || !freqMatch) return false;
 
-    if (hasDateFilter) {
-      const execDate = r[COL.EXECUTION_DATE];
-      if (!(execDate instanceof Date)) return false;
-      return execDate >= fromDate && execDate <= toDate;
-    }
-
-    return true;
+    const execDate = r[COL.EXECUTION_DATE];
+    if (!(execDate instanceof Date)) return false;
+    return execDate >= fromDate && execDate <= toDate;
   });
 
   if (executedRows.length === 0) {
-    const periodMsg = hasDateFilter
-        ? ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`
-        : "";
+    const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
     SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${tipoPagamento}"${periodMsg}.`);
     return;
   }
 
   const grouped = groupByClient(executedRows);
-  const period = hasDateFilter ? { from: fromDate, to: toDate } : null;
+  const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
   updateStatusToSent(source, data, tipoPagamento);
   generateInvoices();
@@ -312,7 +310,7 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, pe
   const now = new Date();
   const tz = Session.getScriptTimeZone();
   const dueDate = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
-  const invoiceNumber = Utilities.formatDate(now, tz, "yyyyMMddHHmmss");
+  const invoiceNumber = Utilities.formatDate(now, tz, "yyyyMMdd") + String(Math.floor(Math.random() * 100) + 1);
 
   invoiceSheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(clientName);
   invoiceSheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(Utilities.formatDate(dueDate, tz, "dd/MM/yyyy"));
@@ -433,7 +431,8 @@ function exportSheetAsPdf(ss, sheet, folder, clientName, timestamp) {
 }
 
 function getOrCreateInvoiceFolder(ss) {
-  const parentFolder = DriveApp.getFileById(ss.getId()).getParents().next();
+  const parents = DriveApp.getFileById(ss.getId()).getParents();
+  const parentFolder = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
   const subFolders = parentFolder.getFoldersByName(INVOICE_FOLDER_NAME);
 
   if (subFolders.hasNext()) return subFolders.next();
@@ -580,6 +579,7 @@ function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) 
       bankSheet.getRange(i + 1, 1, 1, totalCols).setBackground(COLOR_FULL_MATCH);
       continue;
     }
+
 
     const descriptionMatch = invoicesWithPaymentId.find(inv =>
         inv.paymentIdentification &&
