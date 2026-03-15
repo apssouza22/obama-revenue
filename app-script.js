@@ -558,6 +558,7 @@ const COLOR_PARTIAL_MATCH = "#ffe599";
 
 function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) {
   const totalCols = Object.keys(BANK_STATEMENT_COL).length;
+  const matchedInvoices = new Set();
 
   for (let i = 1; i < bankData.length; i++) {
     const description = String(bankData[i][BANK_STATEMENT_COL.DESCRIPTION]).trim();
@@ -566,12 +567,14 @@ function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) 
     if (!description) continue;
 
     const fullMatch = invoicesWithPaymentId.find(inv =>
-      inv.paymentIdentification &&
-      description.toLowerCase().includes(inv.paymentIdentification.toLowerCase()) &&
-      amount === inv.total
+        !matchedInvoices.has(inv.invoiceNumber) &&
+        inv.paymentIdentification &&
+        description.toLowerCase().includes(inv.paymentIdentification.toLowerCase()) &&
+        amount === inv.total
     );
 
     if (fullMatch) {
+      matchedInvoices.add(fullMatch.invoiceNumber);
       bankSheet.getRange(i + 1, BANK_STATEMENT_COL.INVOICE_NUMBER + 1).setValue(fullMatch.invoiceNumber);
       bankSheet.getRange(i + 1, BANK_STATEMENT_COL.CLIENT + 1).setValue(fullMatch.client);
       bankSheet.getRange(i + 1, 1, 1, totalCols).setBackground(COLOR_FULL_MATCH);
@@ -579,8 +582,8 @@ function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) 
     }
 
     const descriptionMatch = invoicesWithPaymentId.find(inv =>
-      inv.paymentIdentification &&
-      description.toLowerCase().includes(inv.paymentIdentification.toLowerCase())
+        inv.paymentIdentification &&
+        description.toLowerCase().includes(inv.paymentIdentification.toLowerCase())
     );
 
     if (descriptionMatch) {
