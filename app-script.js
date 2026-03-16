@@ -80,7 +80,7 @@ function generateInvoicesPrompt() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .generateInvoicePreview(client, tipo, from, to);
+          .generateInvoiceAndReport(client, tipo, from, to);
       }
     </script>
   `)
@@ -150,7 +150,7 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
  * Main function to generate invoice preview based on selected client, payment type, and date range.
  * It filters executed records, groups them by client and description, writes the preview sheet, updates the status to "Sent", and triggers invoice generation.
  */
-function generateInvoicePreview(selectedClient, paymentType, fromDateStr, toDateStr) {
+function generateInvoiceAndReport(selectedClient, paymentType, fromDateStr, toDateStr) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
