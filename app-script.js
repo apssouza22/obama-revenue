@@ -1,11 +1,13 @@
 function onOpen() {
   SpreadsheetApp.getUi()
   .createMenu('Obama Finance')
-  .addItem('Generate Invoice', 'promptUserInput')
+  .addItem('Invoice - Generate', 'generateInvoicesPrompt')
   .addSeparator()
-  .addItem('Reconcile Bank Statements', 'reconcileBankStatements')
+  .addItem('Invoice - Report', 'generateInvoiceReport')
   .addSeparator()
-  .addItem('Update Paid Invoices', 'updatePaidInvoices')
+  .addItem('Reconcile - Update Statements', 'updateBankStatements')
+  .addSeparator()
+  .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
   .addToUi();
 }
 
@@ -15,7 +17,7 @@ function buildClientOptions() {
     .join("");
 }
 
-function promptUserInput() {
+function generateInvoicesPrompt() {
   const clientOptions = buildClientOptions();
   const html = HtmlService.createHtmlOutput(`
     <style>
@@ -78,7 +80,7 @@ function promptUserInput() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .processInvoiceWithDates(client, tipo, from, to);
+          .generateInvoicePreview(client, tipo, from, to);
       }
     </script>
   `)
@@ -87,13 +89,6 @@ function promptUserInput() {
 
   SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
-
-function processInvoiceWithDates(selectedClient, tipoPagamento, fromDateStr, toDateStr) {
-  const fromDate = new Date(fromDateStr + "T00:00:00");
-  const toDate = new Date(toDateStr + "T23:59:59");
-  generateInvoicePreview(selectedClient, tipoPagamento, fromDate, toDate);
-}
-
 
 const SOURCE_SHEET_NAME = "worksheet";
 const OUTPUT_SHEET_NAME = "invoice-preview";
@@ -115,6 +110,13 @@ function formatPeriod(fromDate, toDate) {
   return Utilities.formatDate(fromDate, tz, "dd/MM/yyyy") + " – " + Utilities.formatDate(toDate, tz, "dd/MM/yyyy");
 }
 
+/**
+ * Checks if there are existing invoices for the same clients and period in the reconciliation sheet.
+ * @param grouped
+ * @param fromDate
+ * @param toDate
+ * @returns {boolean}
+ */
 function checkExistingInvoices(grouped, fromDate, toDate) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
@@ -144,7 +146,13 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
   return true;
 }
 
-function generateInvoicePreview(selectedClient, paymentType, fromDate, toDate) {
+/**
+ * Main function to generate invoice preview based on selected client, payment type, and date range.
+ * It filters executed records, groups them by client and description, writes the preview sheet, updates the status to "Sent", and triggers invoice generation.
+ */
+function generateInvoicePreview(selectedClient, paymentType, fromDateStr, toDateStr) {
+  const fromDate = new Date(fromDateStr + "T00:00:00");
+  const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
   if (!source) {
@@ -181,10 +189,15 @@ function generateInvoicePreview(selectedClient, paymentType, fromDate, toDate) {
   }
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
-  updateStatusToSent(source, data, selectedClient, paymentType, fromDate, toDate);
-  generateInvoices();
+  generateAndSaveInvoices();
+  updateInvoiceStatusToSent(source, data, selectedClient, paymentType, fromDate, toDate);
 }
 
+/**
+ * Groups the executed rows by client and description, calculating total price and units for each combination.
+ * @param rows
+ * @returns {Object}
+ */
 function groupByClient(rows) {
   const clients = {};
 
@@ -207,6 +220,13 @@ function groupByClient(rows) {
   return clients;
 }
 
+/**
+ * Writes the pre-invoice data to the "invoice-preview" sheet, including client, description, units, price, and total.
+ * It also formats the sheet for better readability.
+ * @param ss
+ * @param grouped
+ * @param period
+ */
 function writePreInvoiceSheet(ss, grouped, period) {
   let sheet = ss.getSheetByName(OUTPUT_SHEET_NAME);
 
@@ -253,10 +273,13 @@ function writePreInvoiceSheet(ss, grouped, period) {
     sheet.getRange(startRow + 1, 1, outputRows.length, 5).setValues(outputRows);
   }
 
-  formatSheet(sheet, startRow, outputRows.length, clientTotalRowIndices);
+  formatInvoiceSheet(sheet, startRow, outputRows.length, clientTotalRowIndices);
 }
 
-function formatSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
+/**
+ * Formats the invoice preview sheet by styling the header row, setting number formats for price and total columns, and highlighting total rows for each client.
+ */
+function formatInvoiceSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
   const headerRange = sheet.getRange(headerRow, 1, 1, 5);
   headerRange.setFontWeight("bold");
   headerRange.setBackground("#4a86c8");
@@ -275,12 +298,16 @@ function formatSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
   sheet.autoResizeColumns(1, 5);
 }
 
-function updateStatusToSent(source, data, selectedClient, tipoPagamento, fromDate, toDate) {
+/**
+ * Updates the status of the executed records to "Sent" in the source sheet after generating the invoices.
+ * It matches records based on client, payment frequency, execution date, and current status.
+ */
+function updateInvoiceStatusToSent(source, data, selectedClient, paymentFrequency, fromDate, toDate) {
   const filterAllClients = selectedClient === "all";
 
   for (let i = 1; i < data.length; i++) {
     const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
-    const freqMatch = String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === tipoPagamento.trim().toLowerCase();
+    const freqMatch = String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === paymentFrequency.trim().toLowerCase();
     const clientMatch = filterAllClients || String(data[i][COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
     const execDate = data[i][COL.EXECUTION_DATE];
     const dateMatch = execDate instanceof Date && execDate >= fromDate && execDate <= toDate;
@@ -294,13 +321,10 @@ function updateStatusToSent(source, data, selectedClient, tipoPagamento, fromDat
 
 
 /***
- * ==============================================================================
+ * ========================================================================================================================================
  * Invoice generation
- * ==============================================================================
+ * ========================================================================================================================================
  */
-
-
-
 const PREVIEW_SHEET_NAME = "invoice-preview";
 const TEMPLATE_SHEET_NAME = "invoice-template";
 const INVOICE_FOLDER_NAME = "Invoices";
@@ -314,11 +338,14 @@ const PREVIEW_COL = {
   TOTAL: 4,
 };
 
-function generateInvoices() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+/**
+ * Main function to generate invoices from the preview sheet, save them as PDFs in Google Drive, and update the reconciliation sheet with invoice records.
+ */
+function generateAndSaveInvoices() {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
-  const previewSheet = ss.getSheetByName(PREVIEW_SHEET_NAME);
-  const templateSheet = ss.getSheetByName(TEMPLATE_SHEET_NAME);
+  const previewSheet = activeSpreadsheet.getSheetByName(PREVIEW_SHEET_NAME);
+  const templateSheet = activeSpreadsheet.getSheetByName(TEMPLATE_SHEET_NAME);
 
   if (!previewSheet) {
     ui.alert(`Sheet "${PREVIEW_SHEET_NAME}" not found.`);
@@ -339,7 +366,7 @@ function generateInvoices() {
     return;
   }
 
-  const rootFolder = getOrCreateInvoiceFolder(ss);
+  const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
   const generatedFiles = [];
   const invoiceRecords = [];
@@ -347,10 +374,10 @@ function generateInvoices() {
   for (const clientName of clientNames) {
     const clientData = clientGroups[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period);
+    const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, period);
     SpreadsheetApp.flush();
 
-    const file = exportSheetAsPdf(ss, invoiceSheet, clientFolder, clientName, timestamp);
+    const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, timestamp);
     generatedFiles.push(file);
 
     invoiceRecords.push({
@@ -360,13 +387,17 @@ function generateInvoices() {
       dueDate: dueDate,
     });
 
-    ss.deleteSheet(invoiceSheet);
+    activeSpreadsheet.deleteSheet(invoiceSheet);
   }
 
-  updateReconciliationSheet(ss, invoiceRecords, period);
-  showDownloadLinks(rootFolder, generatedFiles);
+  updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period);
+  showInvoiceDownloadLinks(rootFolder, generatedFiles);
 }
 
+/**
+ * Parses the preview data to group line items by client, calculating total amounts for each client.
+ * It identifies the header row and processes subsequent rows until it encounters a total row or empty client name.
+ */
 function parsePreviewData(data) {
   const clients = {};
 
@@ -403,6 +434,10 @@ function getDueDate() {
   return new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
 
+/**
+ * Creates a new invoice sheet by copying the template, replacing placeholders with client data, and populating line items.
+ * It generates a unique invoice number based on the current date and a random suffix.
+ */
 function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period) {
   const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
   const existing = ss.getSheetByName(sheetName);
@@ -421,11 +456,15 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, pe
   invoiceSheet.createTextFinder("{{INVOICE_NUMBER}}").replaceAllWith(invoiceNumber);
   invoiceSheet.createTextFinder("{{PERIOD}}").replaceAllWith(period || "");
 
-  populateLineItems(invoiceSheet, clientData);
+  populateInvoiceLineItems(invoiceSheet, clientData);
 
   return { sheet: invoiceSheet, invoiceNumber, dueDate };
 }
 
+/**
+ * Finds the header row, total due row, and column mappings in the invoice sheet to determine where to populate line items and total due amount.
+ * It looks for specific keywords in the cells to identify the structure of the invoice template.
+ */
 function findTableBoundaries(sheet) {
   const data = sheet.getDataRange().getValues();
   let headerRow = -1;
@@ -454,7 +493,10 @@ function findTableBoundaries(sheet) {
   return { headerRow, totalDueRow, colMap };
 }
 
-function populateLineItems(sheet, clientData) {
+/** Populates the invoice sheet with line items for the client. It adjusts the number of rows as needed and fills in the item details based on the column mappings.
+ * It also updates the total due amount at the bottom of the invoice.
+ */
+function populateInvoiceLineItems(sheet, clientData) {
   const { headerRow, totalDueRow, colMap } = findTableBoundaries(sheet);
   if (headerRow === -1 || totalDueRow === -1) return;
 
@@ -479,10 +521,10 @@ function populateLineItems(sheet, clientData) {
     if (colMap.total) sheet.getRange(row, colMap.total).setValue(item.total);
   }
 
-  updateTotalDue(sheet, colMap, clientData.total);
+  updateInvoiceTotalDue(sheet, colMap, clientData.total);
 }
 
-function updateTotalDue(sheet, colMap, totalValue) {
+function updateInvoiceTotalDue(sheet, colMap, totalValue) {
   const data = sheet.getDataRange().getValues();
   for (let i = 0; i < data.length; i++) {
     const cellTexts = data[i].map(c => String(c).trim().toUpperCase());
@@ -495,12 +537,12 @@ function updateTotalDue(sheet, colMap, totalValue) {
   }
 }
 
-function updateReconciliationSheet(ss, invoiceRecords, period) {
-  let reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
+function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period) {
+  let reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
   const tz = Session.getScriptTimeZone();
 
   if (!reconSheet) {
-    reconSheet = ss.insertSheet(RECONCILIATION_SHEET_NAME);
+    reconSheet = activeSpreadsheet.insertSheet(RECONCILIATION_SHEET_NAME);
     const headers = ["Client", "Invoice Number", "Period", "Total", "Due Date", "Status"];
     reconSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
     reconSheet.setFrozenRows(1);
@@ -519,8 +561,8 @@ function updateReconciliationSheet(ss, invoiceRecords, period) {
   reconSheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
 }
 
-function exportSheetAsPdf(ss, sheet, folder, clientName, timestamp) {
-  const url = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?" +
+function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, timestamp) {
+  const url = "https://docs.google.com/spreadsheets/d/" + activeSpreadsheet.getId() + "/export?" +
       "format=pdf&gid=" + sheet.getSheetId() +
       "&size=A4&portrait=true&fitw=true&gridlines=false" +
       "&printtitle=false&sheetnames=false&pagenum=UNDEFINED&fzr=false";
@@ -552,7 +594,7 @@ function getOrCreateSubFolder(parentFolder, folderName) {
   return parentFolder.createFolder(sanitized);
 }
 
-function showDownloadLinks(folder, files) {
+function showInvoiceDownloadLinks(folder, files) {
   let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
   html += '<p>Invoices saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
   html += '<ul style="list-style: none; padding: 0;">';
@@ -590,27 +632,6 @@ const CLIENTS_COL = {
   CONTACT_EMAIL: 2,
 };
 
-function getClients() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(CLIENTS_SHEET_NAME);
-
-  if (!sheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${CLIENTS_SHEET_NAME}" not found.`);
-    return [];
-  }
-
-  const data = sheet.getDataRange().getValues();
-  const rows = data.slice(1);
-
-  return rows
-  .filter(row => String(row[CLIENTS_COL.CLIENT_NAME]).trim() !== "")
-  .map(row => ({
-    clientName: String(row[CLIENTS_COL.CLIENT_NAME]).trim(),
-    paymentIdentification: String(row[CLIENTS_COL.PAYMENT_IDENTIFICATION]).trim(),
-    contactEmail: String(row[CLIENTS_COL.CONTACT_EMAIL]).trim(),
-  }));
-}
-
 const BANK_STATEMENT_SHEET_NAME = "bank-statement";
 
 const BANK_STATEMENT_COL = {
@@ -635,6 +656,30 @@ const RECONCILIATION_COL = {
   DATE: 6,
 };
 
+const COLOR_FULL_MATCH = "#b6d7a8";
+const COLOR_PARTIAL_MATCH = "#ffe599";
+
+function getClients() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(CLIENTS_SHEET_NAME);
+
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert(`Sheet "${CLIENTS_SHEET_NAME}" not found.`);
+    return [];
+  }
+
+  const data = sheet.getDataRange().getValues();
+  const rows = data.slice(1);
+
+  return rows
+  .filter(row => String(row[CLIENTS_COL.CLIENT_NAME]).trim() !== "")
+  .map(row => ({
+    clientName: String(row[CLIENTS_COL.CLIENT_NAME]).trim(),
+    paymentIdentification: String(row[CLIENTS_COL.PAYMENT_IDENTIFICATION]).trim(),
+    contactEmail: String(row[CLIENTS_COL.CONTACT_EMAIL]).trim(),
+  }));
+}
+
 function getPendingInvoices() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
@@ -658,9 +703,9 @@ function getPendingInvoices() {
   }));
 }
 
-const COLOR_FULL_MATCH = "#b6d7a8";
-const COLOR_PARTIAL_MATCH = "#ffe599";
-
+/**
+ * Updates the bank statement sheet by matching transactions with pending invoices based on payment identification and amount.
+ */
 function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) {
   const totalCols = Object.keys(BANK_STATEMENT_COL).length;
   const matchedInvoices = new Set();
@@ -699,7 +744,11 @@ function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) 
   }
 }
 
-function reconcileBankStatements() {
+/**
+ * Main function to update bank statements by matching transactions with pending invoices and marking them accordingly in the bank statement sheet.
+ * It retrieves clients and pending invoices, enriches the bank statement sheet with payment identification, and applies color coding for matches.
+ */
+function updateBankStatements() {
   const clients = getClients();
   const invoices = getPendingInvoices();
 
@@ -730,6 +779,8 @@ function reconcileBankStatements() {
 
   updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet);
 }
+
+
 
 function updatePaidInvoices() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -773,5 +824,205 @@ function updatePaidInvoices() {
       reconSheet.getRange(i + 1, RECONCILIATION_COL.DATE + 1).setValue(invoicesPayment.get(invoiceNumber));
     }
   }
+}
+
+
+/***
+ * =======================================================================================
+ * Invoice Report
+ * =======================================================================================
+ */
+
+function generateInvoiceReport() {
+  const clientOptions = buildClientOptions();
+  const html = HtmlService.createHtmlOutput(`
+    <style>
+      body { font-family: Arial, sans-serif; padding: 16px; }
+      label { display: block; margin-bottom: 4px; font-weight: bold; font-size: 13px; }
+      select { width: 100%; padding: 8px; margin-bottom: 16px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box; }
+      .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+      button { padding: 8px 20px; font-size: 13px; border-radius: 4px; cursor: pointer; border: 1px solid #ccc; }
+      .btn-primary { background: #4a86c8; color: #fff; border: none; }
+      .btn-primary:hover { background: #3a6fa8; }
+      #error { color: #c00; font-size: 12px; display: none; margin-bottom: 8px; }
+    </style>
+
+    <label for="client">Client</label>
+    <select id="client">
+      ${clientOptions}
+    </select>
+
+    <div id="error"></div>
+
+    <div class="actions">
+      <button onclick="google.script.host.close()">Cancel</button>
+      <button id="btnGenerate" class="btn-primary" onclick="submitForm()">Generate</button>
+    </div>
+
+    <script>
+      function submitForm() {
+        var client = document.getElementById('client').value;
+        if (!client) {
+          var el = document.getElementById('error');
+          el.textContent = 'Please select a client.';
+          el.style.display = 'block';
+          return;
+        }
+        var btn = document.getElementById('btnGenerate');
+        btn.textContent = 'Generating..';
+        btn.disabled = true;
+        google.script.run
+          .withSuccessHandler(function() { google.script.host.close(); })
+          .withFailureHandler(function(e) {
+            alert(e.message);
+            btn.textContent = 'Generate';
+            btn.disabled = false;
+          })
+          .processInvoiceReport(client);
+      }
+    </script>
+  `)
+  .setWidth(320)
+  .setHeight(200);
+
+  SpreadsheetApp.getUi().showModalDialog(html, "Invoice Report");
+}
+
+
+const REPORT_SHEET_NAME = "invoice-report-temp";
+
+function processInvoiceReport(selectedClient) {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const ui = SpreadsheetApp.getUi();
+  const reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
+
+  if (!reconSheet) {
+    ui.alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
+    return;
+  }
+
+  const invoices = getClientInvoices(reconSheet, selectedClient);
+
+  if (invoices.length === 0) {
+    ui.alert(`No invoices found for client "${selectedClient}".`);
+    return;
+  }
+
+  const reportSheet = buildReportSheet(activeSpreadsheet, selectedClient, invoices);
+  SpreadsheetApp.flush();
+
+  const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
+  const clientFolder = getOrCreateSubFolder(rootFolder, selectedClient);
+  const reportFolder = getOrCreateSubFolder(clientFolder, "report");
+  const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
+  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient + "_Report", timestamp);
+
+  activeSpreadsheet.deleteSheet(reportSheet);
+  showReportDownloadLink(reportFolder, file);
+}
+
+function getClientInvoices(reconSheet, clientName) {
+  const data = reconSheet.getDataRange().getValues();
+  const tz = Session.getScriptTimeZone();
+  const invoices = [];
+
+  for (let i = 1; i < data.length; i++) {
+    const client = String(data[i][RECONCILIATION_COL.CLIENT]).trim();
+    if (client.toLowerCase() !== clientName.toLowerCase()) continue;
+
+    const status = String(data[i][RECONCILIATION_COL.STATUS]).trim();
+    const rawDueDate = data[i][RECONCILIATION_COL.DUE_DATE];
+    const rawPaidDate = data[i][RECONCILIATION_COL.DATE];
+
+    invoices.push({
+      invoiceNumber: String(data[i][RECONCILIATION_COL.INVOICE_NUMBER]).trim(),
+      amount: Number(data[i][RECONCILIATION_COL.TOTAL]) || 0,
+      dueDate: rawDueDate instanceof Date
+        ? Utilities.formatDate(rawDueDate, tz, "dd/MM/yyyy")
+        : String(rawDueDate || "").trim(),
+      status: status,
+      paidDate: rawPaidDate instanceof Date
+        ? Utilities.formatDate(rawPaidDate, tz, "dd/MM/yyyy")
+        : String(rawPaidDate || "").trim(),
+    });
+  }
+
+  return invoices;
+}
+
+function buildReportSheet(activeSpreadsheet, clientName, invoices) {
+  let sheet = activeSpreadsheet.getSheetByName(REPORT_SHEET_NAME);
+  if (sheet) activeSpreadsheet.deleteSheet(sheet);
+  sheet = activeSpreadsheet.insertSheet(REPORT_SHEET_NAME);
+
+  const tz = Session.getScriptTimeZone();
+  const reportDate = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy");
+
+  const totalCols = 5;
+
+  sheet.getRange("A1").setValue(clientName);
+  sheet.getRange("A1").setFontWeight("bold").setFontSize(14);
+  sheet.getRange(1, 1, 1, totalCols).merge().setHorizontalAlignment("center");
+
+  sheet.getRange("A2").setValue("Report Date: " + reportDate);
+  sheet.getRange("A2").setFontColor("#666666");
+  sheet.getRange(2, 1, 1, totalCols).merge().setHorizontalAlignment("center");
+
+  const headerRow = 4;
+  const headers = ["Invoice", "Amount", "Due Date", "Status", "Paid Date"];
+  const headerRange = sheet.getRange(headerRow, 1, 1, totalCols);
+  headerRange.setValues([headers]);
+  headerRange.setFontWeight("bold");
+  headerRange.setBackground("#4a86c8");
+  headerRange.setFontColor("#ffffff");
+  headerRange.setHorizontalAlignment("center");
+
+  let outstandingTotal = 0;
+  const tableRows = invoices.map(inv => {
+    if (inv.status.toLowerCase() !== STATUS_PAID.toLowerCase()) {
+      outstandingTotal += inv.amount;
+    }
+    return [inv.invoiceNumber, inv.amount, inv.dueDate, inv.status, inv.paidDate];
+  });
+
+  const dataStartRow = headerRow + 1;
+  if (tableRows.length > 0) {
+    const dataRange = sheet.getRange(dataStartRow, 1, tableRows.length, totalCols);
+    dataRange.setValues(tableRows);
+    dataRange.setHorizontalAlignment("center");
+    sheet.getRange(dataStartRow, 2, tableRows.length, 1).setNumberFormat("$#,##0.00");
+  }
+
+  const footerRow = dataStartRow + tableRows.length + 1;
+  sheet.getRange(footerRow, 1).setValue("Outstanding Amount:");
+  sheet.getRange(footerRow, 2).setValue(outstandingTotal);
+  sheet.getRange(footerRow, 1, 1, 2).setFontWeight("bold");
+  sheet.getRange(footerRow, 2).setNumberFormat("$#,##0.00");
+  sheet.getRange(footerRow, 1, 1, totalCols).setBackground("#f3f3f3").setHorizontalAlignment("center");
+
+  sheet.getDataRange().setFontSize(12);
+  sheet.getRange("A1").setFontSize(14);
+  sheet.getRange(footerRow, 1, 1, 2).setFontSize(12);
+
+  sheet.autoResizeColumns(1, totalCols);
+  var padding = 40;
+  for (var col = 1; col <= totalCols; col++) {
+    sheet.setColumnWidth(col, sheet.getColumnWidth(col) + padding);
+  }
+
+  return sheet;
+}
+
+function showReportDownloadLink(folder, file) {
+  const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
+    + '<p>Report saved to <a href="' + folder.getUrl() + '" target="_blank">report</a> folder.</p>'
+    + '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">'
+    + '📄 ' + file.getName() + '</a>'
+    + '</div>';
+
+  SpreadsheetApp.getUi().showModalDialog(
+    HtmlService.createHtmlOutput(html).setWidth(500).setHeight(150),
+    "Invoice Report Generated"
+  );
 }
 
