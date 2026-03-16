@@ -190,10 +190,10 @@ function generateInvoiceAndReport(selectedClient, paymentType, fromDateStr, toDa
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
   updateInvoiceStatusToSent(source, data, selectedClient, paymentType, fromDate, toDate);
-  const {rootFolder, generatedFiles} = generateAndSaveInvoices();
-  const invoices = getClientInvoices(ss, selectedClient);
-  generateAndSaveInvoiceReport(ss, selectedClient, invoices);
-  showInvoiceDownloadLinks(rootFolder, generatedFiles);
+  const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices();
+  const periodStr = formatPeriod(fromDate, toDate);
+  const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr);
+  showInvoiceDownloadLinks(rootFolder, generatedFiles, drafts);
 }
 
 /**
@@ -372,6 +372,7 @@ function generateAndSaveInvoices() {
   const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
   const generatedFiles = [];
+  const clientInvoiceFiles = {};
   const invoiceRecords = [];
 
   for (const clientName of clientNames) {
@@ -382,6 +383,7 @@ function generateAndSaveInvoices() {
 
     const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, timestamp);
     generatedFiles.push(file);
+    clientInvoiceFiles[clientName] = file;
 
     invoiceRecords.push({
       client: clientName,
@@ -394,7 +396,7 @@ function generateAndSaveInvoices() {
   }
 
   updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period);
-  return { rootFolder, generatedFiles};
+  return { rootFolder, generatedFiles, clientInvoiceFiles };
 }
 
 /**
@@ -597,7 +599,7 @@ function getOrCreateSubFolder(parentFolder, folderName) {
   return parentFolder.createFolder(sanitized);
 }
 
-function showInvoiceDownloadLinks(folder, files) {
+function showInvoiceDownloadLinks(folder, files, drafts) {
   let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
   html += '<p>Invoices saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
   html += '<ul style="list-style: none; padding: 0;">';
@@ -608,10 +610,18 @@ function showInvoiceDownloadLinks(folder, files) {
     html += '📄 ' + file.getName() + '</a></li>';
   }
 
-  html += '</ul></div>';
+  html += '</ul>';
+
+  if (drafts && drafts.length > 0) {
+    html += '<hr style="border: none; border-top: 1px solid #ddd; margin: 12px 0;">';
+    html += '<p style="color: #2e7d32;">✉️ Draft emails created for ' + drafts.length + ' client(s): <strong>' + drafts.join(', ') + '</strong></p>';
+    html += '<p style="font-size: 12px; color: #666;">Check your Gmail Drafts folder to review and send.</p>';
+  }
+
+  html += '</div>';
 
   SpreadsheetApp.getUi().showModalDialog(
-      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(300),
+      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(350),
       "Invoices Generated"
   );
 }
@@ -1018,6 +1028,56 @@ function buildReportSheet(activeSpreadsheet, clientName, invoices) {
   }
 
   return sheet;
+}
+
+/***
+ * =======================================================================================
+ * Emailing invoices
+ * =======================================================================================
+ */
+function buildClientEmailMap() {
+  const clients = getClients();
+  const emailMap = {};
+  for (const client of clients) {
+    if (client.contactEmail) {
+      emailMap[client.clientName.toLowerCase()] = {
+        email: client.contactEmail,
+        name: client.clientName,
+      };
+    }
+  }
+  return emailMap;
+}
+
+function createDraftEmail(clientName, contactEmail, period, attachments) {
+  const subject = "Invoice - " + clientName + " - " + period;
+  const body = "Dear " + clientName + ",\n\n"
+    + "Please find attached your invoice and invoice report for the period " + period + ".\n\n"
+    + "If you have any questions, please don't hesitate to reach out.\n\n"
+    + "Best regards";
+
+  return GmailApp.createDraft(contactEmail, subject, body, {
+    attachments: attachments.map(function(f) { return f.getAs(MimeType.PDF); }),
+  });
+}
+
+function createDraftEmailsForClients(ss, clientInvoiceFiles, period) {
+  const clientEmailMap = buildClientEmailMap();
+  const drafts = [];
+
+  for (const clientName of Object.keys(clientInvoiceFiles)) {
+    const clientInfo = clientEmailMap[clientName.toLowerCase()];
+    if (!clientInfo || !clientInfo.email) continue;
+
+    const invoiceFile = clientInvoiceFiles[clientName];
+    const invoices = getClientInvoices(ss, clientName);
+    const { file: reportFile } = generateAndSaveInvoiceReport(ss, clientName, invoices);
+
+    createDraftEmail(clientInfo.name, clientInfo.email, period, [invoiceFile, reportFile]);
+    drafts.push(clientInfo.name);
+  }
+
+  return drafts;
 }
 
 function showReportDownloadLink(folder, file) {
