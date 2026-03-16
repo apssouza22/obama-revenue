@@ -189,8 +189,11 @@ function generateInvoicePreview(selectedClient, paymentType, fromDateStr, toDate
   }
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
-  generateAndSaveInvoices();
   updateInvoiceStatusToSent(source, data, selectedClient, paymentType, fromDate, toDate);
+  const {rootFolder, generatedFiles} = generateAndSaveInvoices();
+  const invoices = getClientInvoices(ss, selectedClient);
+  generateAndSaveInvoiceReport(ss, selectedClient, invoices);
+  showInvoiceDownloadLinks(rootFolder, generatedFiles);
 }
 
 /**
@@ -391,7 +394,7 @@ function generateAndSaveInvoices() {
   }
 
   updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period);
-  showInvoiceDownloadLinks(rootFolder, generatedFiles);
+  return { rootFolder, generatedFiles};
 }
 
 /**
@@ -891,23 +894,7 @@ function generateInvoiceReport() {
 
 const REPORT_SHEET_NAME = "invoice-report-temp";
 
-function processInvoiceReport(selectedClient) {
-  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const ui = SpreadsheetApp.getUi();
-  const reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
-
-  if (!reconSheet) {
-    ui.alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const invoices = getClientInvoices(reconSheet, selectedClient);
-
-  if (invoices.length === 0) {
-    ui.alert(`No invoices found for client "${selectedClient}".`);
-    return;
-  }
-
+function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoices) {
   const reportSheet = buildReportSheet(activeSpreadsheet, selectedClient, invoices);
   SpreadsheetApp.flush();
 
@@ -918,10 +905,30 @@ function processInvoiceReport(selectedClient) {
   const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient + "_Report", timestamp);
 
   activeSpreadsheet.deleteSheet(reportSheet);
+  return {reportFolder, file};
+}
+
+function processInvoiceReport(selectedClient) {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const invoices = getClientInvoices(activeSpreadsheet, selectedClient);
+
+  if (invoices.length === 0) {
+    ui.alert(`No invoices found for client "${selectedClient}".`);
+    return;
+  }
+  const {reportFolder, file} = generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoices);
   showReportDownloadLink(reportFolder, file);
 }
 
-function getClientInvoices(reconSheet, clientName) {
+function getClientInvoices(activeSpreadsheet, clientName) {
+  const ui = SpreadsheetApp.getUi();
+  const reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
+
+  if (!reconSheet) {
+    ui.alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
+    return [];
+  }
+
   const data = reconSheet.getDataRange().getValues();
   const tz = Session.getScriptTimeZone();
   const invoices = [];
