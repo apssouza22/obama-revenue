@@ -8,13 +8,21 @@ function onOpen() {
   .addItem('Reconcile - Update Statements', 'updateBankStatements')
   .addSeparator()
   .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
+  .addSeparator()
+  .addItem('Script version', 'showScriptInstallVersion')
   .addToUi();
+}
+
+function showScriptInstallVersion() {
+  SpreadsheetApp.getUi().alert("Obama Finance", SCRIPT_INSTALL_VERSION, SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
 function buildClientOptions() {
   return getClients()
-    .map(c => '<option value="' + c.clientName + '">' + c.clientName + '</option>')
-    .join("");
+  .slice()
+  .sort((a, b) => a.clientName.localeCompare(b.clientName, undefined, { sensitivity: "base" }))
+  .map(c => '<option value="' + c.clientName + '">' + c.clientName + '</option>')
+  .join("");
 }
 
 function generateInvoicesPrompt() {
@@ -96,6 +104,8 @@ const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
+const SCRIPT_INSTALL_VERSION = "2026.05.05-84a231c";
+
 const COL = {
   CLIENT: 0,
   PAYMENT_FREQUENCY: 1,
@@ -107,7 +117,12 @@ const COL = {
 
 function formatPeriod(fromDate, toDate) {
   const tz = Session.getScriptTimeZone();
-  return Utilities.formatDate(fromDate, tz, "dd/MM/yyyy") + " – " + Utilities.formatDate(toDate, tz, "dd/MM/yyyy");
+  const fromStr = Utilities.formatDate(fromDate, tz, "dd/MM/yyyy");
+  const toStr = Utilities.formatDate(toDate, tz, "dd/MM/yyyy");
+  if (fromStr === toStr) {
+    return "EXECUTION DATE: " + fromStr;
+  }
+  return "PERIOD:" + fromStr + " – " + toStr;
 }
 
 /**
@@ -140,8 +155,8 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
 
   const uniqueClients = [...new Set(duplicates)];
   SpreadsheetApp.getUi().alert(
-    "Invoices already exist for the following clients in period " + periodStr + ":\n\n" +
-    uniqueClients.join("\n")
+      "Invoices already exist for the following clients in period " + periodStr + ":\n\n" +
+      uniqueClients.join("\n")
   );
   return true;
 }
@@ -479,11 +494,11 @@ function findTableBoundaries(sheet) {
   for (let i = 0; i < data.length; i++) {
     const cellTexts = data[i].map(c => String(c).trim().toUpperCase());
 
-    if (headerRow === -1 && (cellTexts.includes("ITEN") || cellTexts.includes("ITEM"))) {
+    if (headerRow === -1 && (cellTexts.includes("ITEM"))) {
       headerRow = i + 1;
       for (let c = 0; c < cellTexts.length; c++) {
-        if (cellTexts[c] === "ITEN" || cellTexts[c] === "ITEM") colMap.item = c + 1;
-        if (cellTexts[c] === "DESCRIPTION") colMap.description = c + 1;
+        if (cellTexts[c] === "ITEM") colMap.item = c + 1;
+        if (cellTexts[c] === "JOB DESCRIPTION") colMap.description = c + 1;
         if (cellTexts[c] === "UNITS") colMap.units = c + 1;
         if (cellTexts[c] === "PRICE") colMap.price = c + 1;
         if (cellTexts[c] === "TOTAL") colMap.total = c + 1;
@@ -921,7 +936,7 @@ function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoice
 function processInvoiceReport(selectedClient) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const invoices = getClientInvoices(activeSpreadsheet, selectedClient);
-
+  const ui = SpreadsheetApp.getUi();
   if (invoices.length === 0) {
     ui.alert(`No invoices found for client "${selectedClient}".`);
     return;
@@ -955,12 +970,12 @@ function getClientInvoices(activeSpreadsheet, clientName) {
       invoiceNumber: String(data[i][RECONCILIATION_COL.INVOICE_NUMBER]).trim(),
       amount: Number(data[i][RECONCILIATION_COL.TOTAL]) || 0,
       dueDate: rawDueDate instanceof Date
-        ? Utilities.formatDate(rawDueDate, tz, "dd/MM/yyyy")
-        : String(rawDueDate || "").trim(),
+          ? Utilities.formatDate(rawDueDate, tz, "dd/MM/yyyy")
+          : String(rawDueDate || "").trim(),
       status: status,
       paidDate: rawPaidDate instanceof Date
-        ? Utilities.formatDate(rawPaidDate, tz, "dd/MM/yyyy")
-        : String(rawPaidDate || "").trim(),
+          ? Utilities.formatDate(rawPaidDate, tz, "dd/MM/yyyy")
+          : String(rawPaidDate || "").trim(),
     });
   }
 
@@ -1052,9 +1067,9 @@ function buildClientEmailMap() {
 function createDraftEmail(clientName, contactEmail, period, attachments) {
   const subject = "Invoice - " + clientName + " - " + period;
   const body = "Dear " + clientName + ",\n\n"
-    + "Please find attached your invoice and invoice report for the period " + period + ".\n\n"
-    + "If you have any questions, please don't hesitate to reach out.\n\n"
-    + "Best regards";
+      + "Please find attached your invoice and invoice report for the period " + period + ".\n\n"
+      + "If you have any questions, please don't hesitate to reach out.\n\n"
+      + "Best regards";
 
   return GmailApp.createDraft(contactEmail, subject, body, {
     attachments: attachments.map(function(f) { return f.getAs(MimeType.PDF); }),
@@ -1072,8 +1087,8 @@ function createDraftEmailsForClients(ss, clientInvoiceFiles, period) {
     const invoiceFile = clientInvoiceFiles[clientName];
     const invoices = getClientInvoices(ss, clientName);
     const { file: reportFile } = generateAndSaveInvoiceReport(ss, clientName, invoices);
-
-    createDraftEmail(clientInfo.name, clientInfo.email, period, [invoiceFile, reportFile]);
+    if(clientInfo.email.indexOf("@") === -1) continue;
+    // createDraftEmail(clientInfo.name, clientInfo.email, period, [invoiceFile, reportFile]);
     drafts.push(clientInfo.name);
   }
 
@@ -1082,14 +1097,14 @@ function createDraftEmailsForClients(ss, clientInvoiceFiles, period) {
 
 function showReportDownloadLink(folder, file) {
   const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
-    + '<p>Report saved to <a href="' + folder.getUrl() + '" target="_blank">report</a> folder.</p>'
-    + '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">'
-    + '📄 ' + file.getName() + '</a>'
-    + '</div>';
+      + '<p>Report saved to <a href="' + folder.getUrl() + '" target="_blank">report</a> folder.</p>'
+      + '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">'
+      + '📄 ' + file.getName() + '</a>'
+      + '</div>';
 
   SpreadsheetApp.getUi().showModalDialog(
-    HtmlService.createHtmlOutput(html).setWidth(500).setHeight(150),
-    "Invoice Report Generated"
+      HtmlService.createHtmlOutput(html).setWidth(500).setHeight(150),
+      "Invoice Report Generated"
   );
 }
 
