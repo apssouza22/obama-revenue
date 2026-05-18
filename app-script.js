@@ -5,6 +5,8 @@ function onOpen() {
   .addSeparator()
   .addItem('Invoice - Report', 'generateInvoiceReport')
   .addSeparator()
+  .addItem('Worksheet - Refresh weekly totals', 'refreshWeeklyTotalsSheet')
+  .addSeparator()
   .addItem('Reconcile - Update Statements', 'updateBankStatements')
   .addSeparator()
   .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
@@ -90,6 +92,7 @@ function generateInvoicesPrompt() {
 }
 
 const SOURCE_SHEET_NAME = "worksheet";
+const WEEKLY_TOTALS_SHEET_NAME = "weekly-totals";
 const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
@@ -258,6 +261,78 @@ function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDat
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
     }
   }
+}
+
+function thursdayOfWeekContaining(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const isoDow = d.getDay() === 0 ? 7 : d.getDay();
+  d.setDate(d.getDate() + 4 - isoDow);
+  return d;
+}
+
+function isoWeekYearNumberAndBounds(date) {
+  const th = thursdayOfWeekContaining(date);
+  const isoYear = th.getFullYear();
+  const weekOneThursday = thursdayOfWeekContaining(new Date(isoYear, 0, 4));
+  const week = 1 + Math.floor((th - weekOneThursday) / 86400000 / 7);
+  const monday = new Date(th.getFullYear(), th.getMonth(), th.getDate() - 3);
+  const sunday = new Date(th.getFullYear(), th.getMonth(), th.getDate() + 3);
+  return { isoYear, week, monday, sunday };
+}
+
+function refreshWeeklyTotalsSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const source = ss.getSheetByName(SOURCE_SHEET_NAME);
+  if (!source) {
+    SpreadsheetApp.getUi().alert(`Sheet "${SOURCE_SHEET_NAME}" not found.`);
+    return;
+  }
+
+  const tz = Session.getScriptTimeZone();
+  const data = source.getDataRange().getValues();
+  const rows = data.slice(1);
+  const byKey = {};
+
+  for (const row of rows) {
+    const execDate = row[COL.EXECUTION_DATE];
+    if (!(execDate instanceof Date) || isNaN(execDate.getTime())) continue;
+
+    const { isoYear, week, monday, sunday } = isoWeekYearNumberAndBounds(execDate);
+    const key = isoYear + "-W" + String(week).padStart(2, "0");
+    if (!byKey[key]) {
+      byKey[key] = {
+        sortKey: isoYear * 100 + week,
+        weekLabel: isoYear + "-W" + String(week).padStart(2, "0"),
+        periodLabel:
+            Utilities.formatDate(monday, tz, "dd/MM/yyyy") + " – " + Utilities.formatDate(sunday, tz, "dd/MM/yyyy"),
+        total: 0,
+      };
+    }
+    byKey[key].total += Number(row[COL.PRICE]) || 0;
+  }
+
+  const entries = Object.keys(byKey)
+  .map(k => byKey[k])
+  .sort((a, b) => a.sortKey - b.sortKey);
+
+  let dest = ss.getSheetByName(WEEKLY_TOTALS_SHEET_NAME);
+  if (!dest) {
+    dest = ss.insertSheet(WEEKLY_TOTALS_SHEET_NAME);
+  } else {
+    dest.clearContents();
+  }
+
+  const headers = ["Week of the year", "Date from – Date to", "Total"];
+  dest.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+  dest.setFrozenRows(1);
+
+  if (entries.length > 0) {
+    const body = entries.map(e => [e.weekLabel, e.periodLabel, e.total]);
+    dest.getRange(2, 1, body.length, headers.length).setValues(body);
+    dest.getRange(2, 3, body.length, 1).setNumberFormat("$#,##0.00");
+  }
+
+  dest.autoResizeColumns(1, headers.length);
 }
 
 
