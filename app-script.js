@@ -45,14 +45,6 @@ function generateInvoicesPrompt() {
       ${clientOptions}
     </select>
 
-    <label for="tipoPagamento">Payment Frequency</label>
-    <select id="tipoPagamento">
-      <option value="">-- Select --</option>
-      <option value="adhoc">Ad Hoc</option>
-      <option value="weekly">Weekly</option>
-      <option value="monthly">Monthly</option>
-    </select>
-
     <label for="fromDate">From Date</label>
     <input type="date" id="fromDate" />
 
@@ -69,12 +61,11 @@ function generateInvoicesPrompt() {
     <script>
       function submitForm() {
         var client = document.getElementById('client').value;
-        var tipo = document.getElementById('tipoPagamento').value;
         var from = document.getElementById('fromDate').value;
         var to = document.getElementById('toDate').value;
-        if (!tipo || !from || !to) {
+        if (!from || !to) {
           var el = document.getElementById('error');
-          el.textContent = 'Please fill in all fields.';
+          el.textContent = 'Please select dates.';
           el.style.display = 'block';
           return;
         }
@@ -88,12 +79,12 @@ function generateInvoicesPrompt() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .generateInvoiceAndReport(client, tipo, from, to);
+          .generateInvoiceAndReport(client, from, to);
       }
     </script>
   `)
   .setWidth(320)
-  .setHeight(360);
+  .setHeight(300);
 
   SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
@@ -162,10 +153,10 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
 }
 
 /**
- * Main function to generate invoice preview based on selected client, payment type, and date range.
+ * Main function to generate invoice preview based on selected client and date range.
  * It filters executed records, groups them by client and description, writes the preview sheet, updates the status to "Sent", and triggers invoice generation.
  */
-function generateInvoiceAndReport(selectedClient, paymentType, fromDateStr, toDateStr) {
+function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -181,10 +172,9 @@ function generateInvoiceAndReport(selectedClient, paymentType, fromDateStr, toDa
 
   const executedRows = rows.filter((r) => {
     const statusMatch = String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
-    const freqMatch = String(r[COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === paymentType.trim().toLowerCase();
     const clientMatch = filterAllClients || String(r[COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
 
-    if (!statusMatch || !freqMatch || !clientMatch) return false;
+    if (!statusMatch || !clientMatch) return false;
 
     const execDate = r[COL.EXECUTION_DATE];
     if (!(execDate instanceof Date)) return false;
@@ -194,7 +184,7 @@ function generateInvoiceAndReport(selectedClient, paymentType, fromDateStr, toDa
   if (executedRows.length === 0) {
     const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
     const clientMsg = filterAllClients ? "" : ` for client "${selectedClient}"`;
-    SpreadsheetApp.getUi().alert(`No executed records found for tipo pagamento "${paymentType}"${clientMsg}${periodMsg}.`);
+    SpreadsheetApp.getUi().alert(`No executed records found${clientMsg}${periodMsg}.`);
     return;
   }
 
@@ -204,7 +194,7 @@ function generateInvoiceAndReport(selectedClient, paymentType, fromDateStr, toDa
   }
   const period = { from: fromDate, to: toDate };
   writePreInvoiceSheet(ss, grouped, period);
-  updateInvoiceStatusToSent(source, data, selectedClient, paymentType, fromDate, toDate);
+  updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices();
   const periodStr = formatPeriod(fromDate, toDate);
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr);
@@ -318,19 +308,18 @@ function formatInvoiceSheet(sheet, headerRow, totalRows, clientTotalRowIndices) 
 
 /**
  * Updates the status of the executed records to "Sent" in the source sheet after generating the invoices.
- * It matches records based on client, payment frequency, execution date, and current status.
+ * It matches records based on client, execution date, and current status.
  */
-function updateInvoiceStatusToSent(source, data, selectedClient, paymentFrequency, fromDate, toDate) {
+function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate) {
   const filterAllClients = selectedClient === "all";
 
   for (let i = 1; i < data.length; i++) {
     const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
-    const freqMatch = String(data[i][COL.PAYMENT_FREQUENCY]).trim().toLowerCase() === paymentFrequency.trim().toLowerCase();
     const clientMatch = filterAllClients || String(data[i][COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
     const execDate = data[i][COL.EXECUTION_DATE];
     const dateMatch = execDate instanceof Date && execDate >= fromDate && execDate <= toDate;
 
-    if (statusMatch && freqMatch && clientMatch && dateMatch) {
+    if (statusMatch && clientMatch && dateMatch) {
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
     }
   }
@@ -1076,6 +1065,23 @@ function createDraftEmail(clientName, contactEmail, period, attachments) {
   });
 }
 
+function extractInvoiceRecipientEmail(raw) {
+  const s = String(raw || "");
+  const re = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
+  const matches = [];
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    matches.push(m[0]);
+  }
+  for (const addr of matches) {
+    const domain = addr.split("@")[1] || "";
+    if (/\.ie$/i.test(domain)) {
+      return addr;
+    }
+  }
+  return matches[0] || "";
+}
+
 function createDraftEmailsForClients(ss, clientInvoiceFiles, period) {
   const clientEmailMap = buildClientEmailMap();
   const drafts = [];
@@ -1087,8 +1093,9 @@ function createDraftEmailsForClients(ss, clientInvoiceFiles, period) {
     const invoiceFile = clientInvoiceFiles[clientName];
     const invoices = getClientInvoices(ss, clientName);
     const { file: reportFile } = generateAndSaveInvoiceReport(ss, clientName, invoices);
-    if(clientInfo.email.indexOf("@") === -1) continue;
-    // createDraftEmail(clientInfo.name, clientInfo.email, period, [invoiceFile, reportFile]);
+    const toEmail = extractInvoiceRecipientEmail(clientInfo.email);
+    if (!toEmail) continue;
+    createDraftEmail(clientInfo.name, toEmail, period, [invoiceFile, reportFile]);
     drafts.push(clientInfo.name);
   }
 
