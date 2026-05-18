@@ -90,7 +90,6 @@ function generateInvoicesPrompt() {
 }
 
 const SOURCE_SHEET_NAME = "worksheet";
-const OUTPUT_SHEET_NAME = "invoice-preview";
 const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
@@ -153,8 +152,8 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
 }
 
 /**
- * Main function to generate invoice preview based on selected client and date range.
- * It filters executed records, groups them by client and description, writes the preview sheet, updates the status to "Sent", and triggers invoice generation.
+ * Main function to generate invoices from executed worksheet rows for the selected client and date range.
+ * It groups rows, updates the status to "Sent", and triggers invoice PDF generation.
  */
 function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
@@ -188,15 +187,14 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr) {
     return;
   }
 
-  const grouped = groupByClient(executedRows);
-  if (checkExistingInvoices(grouped, fromDate, toDate)) {
+  const groupedByClient = groupByClient(executedRows);
+  if (checkExistingInvoices(groupedByClient, fromDate, toDate)) {
     return;
   }
-  const period = { from: fromDate, to: toDate };
-  writePreInvoiceSheet(ss, grouped, period);
-  updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
-  const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices();
+  const clientInvoiceData = getClientInvoiceData(groupedByClient);
   const periodStr = formatPeriod(fromDate, toDate);
+  const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices(clientInvoiceData, periodStr);
+  updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr);
   showInvoiceDownloadLinks(rootFolder, generatedFiles, drafts);
 }
@@ -228,82 +226,19 @@ function groupByClient(rows) {
   return clients;
 }
 
-/**
- * Writes the pre-invoice data to the "invoice-preview" sheet, including client, description, units, price, and total.
- * It also formats the sheet for better readability.
- * @param ss
- * @param grouped
- * @param period
- */
-function writePreInvoiceSheet(ss, grouped, period) {
-  let sheet = ss.getSheetByName(OUTPUT_SHEET_NAME);
-
-  if (sheet) {
-    sheet.clear();
-  } else {
-    sheet = ss.insertSheet(OUTPUT_SHEET_NAME);
-  }
-
-  let startRow = 1;
-
-  if (period) {
-    sheet.getRange(1, 1).setValue("Period:");
-    sheet.getRange(1, 2).setValue(formatPeriod(period.from, period.to));
-    const periodRange = sheet.getRange(1, 1, 1, 2);
-    periodRange.setFontWeight("bold");
-    periodRange.setFontSize(11);
-    startRow = 3;
-  }
-
-  const headerRow = ["Client", "Description", "Units", "Price", "Total"];
-  sheet.getRange(startRow, 1, 1, headerRow.length).setValues([headerRow]);
-
-  const outputRows = [];
-  const clientTotalRowIndices = [];
-  let currentRow = startRow + 1;
-
-  for (const [client, items] of Object.entries(grouped)) {
-    let clientTotal = 0;
-
-    for (const [description, { units, price }] of Object.entries(items)) {
-      const total = units * price;
-      clientTotal += total;
-      outputRows.push([client, description, units, price, total]);
-      currentRow++;
+function getClientInvoiceData(groupedByClient) {
+  const clients = {};
+  for (const [client, itemsByDesc] of Object.entries(groupedByClient)) {
+    const items = [];
+    let total = 0;
+    for (const [description, { units, price }] of Object.entries(itemsByDesc)) {
+      const lineTotal = units * price;
+      total += lineTotal;
+      items.push({ description, units, price, total: lineTotal });
     }
-
-    outputRows.push(["", `TOTAL - ${client}`, "", "", clientTotal]);
-    clientTotalRowIndices.push(currentRow);
-    currentRow++;
+    clients[client] = { items, total };
   }
-
-  if (outputRows.length > 0) {
-    sheet.getRange(startRow + 1, 1, outputRows.length, 5).setValues(outputRows);
-  }
-
-  formatInvoiceSheet(sheet, startRow, outputRows.length, clientTotalRowIndices);
-}
-
-/**
- * Formats the invoice preview sheet by styling the header row, setting number formats for price and total columns, and highlighting total rows for each client.
- */
-function formatInvoiceSheet(sheet, headerRow, totalRows, clientTotalRowIndices) {
-  const headerRange = sheet.getRange(headerRow, 1, 1, 5);
-  headerRange.setFontWeight("bold");
-  headerRange.setBackground("#4a86c8");
-  headerRange.setFontColor("#ffffff");
-
-  if (totalRows > 0) {
-    sheet.getRange(headerRow + 1, 4, totalRows, 2).setNumberFormat("$#,##0.00");
-  }
-
-  for (const rowIdx of clientTotalRowIndices) {
-    const totalRange = sheet.getRange(rowIdx, 1, 1, 5);
-    totalRange.setFontWeight("bold");
-    totalRange.setBackground("#e8e8e8");
-  }
-
-  sheet.autoResizeColumns(1, 5);
+  return clients;
 }
 
 /**
@@ -332,44 +267,27 @@ function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDat
  * Invoice generation
  * ========================================================================================================================================
  */
-const PREVIEW_SHEET_NAME = "invoice-preview";
 const TEMPLATE_SHEET_NAME = "invoice-template";
 const INVOICE_FOLDER_NAME = "Invoices";
 const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
 
-const PREVIEW_COL = {
-  CLIENT: 0,
-  DESCRIPTION: 1,
-  UNITS: 2,
-  PRICE: 3,
-  TOTAL: 4,
-};
-
 /**
- * Main function to generate invoices from the preview sheet, save them as PDFs in Google Drive, and update the reconciliation sheet with invoice records.
+ * Generates invoices from in-memory client line items, saves PDFs in Google Drive, and updates the reconciliation sheet.
  */
-function generateAndSaveInvoices() {
+function generateAndSaveInvoices(invoiceData, periodStr) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
-  const previewSheet = activeSpreadsheet.getSheetByName(PREVIEW_SHEET_NAME);
   const templateSheet = activeSpreadsheet.getSheetByName(TEMPLATE_SHEET_NAME);
 
-  if (!previewSheet) {
-    ui.alert(`Sheet "${PREVIEW_SHEET_NAME}" not found.`);
-    return;
-  }
   if (!templateSheet) {
     ui.alert(`Sheet "${TEMPLATE_SHEET_NAME}" not found.`);
     return;
   }
 
-  const previewData = previewSheet.getDataRange().getValues();
-  const period = String(previewSheet.getRange("B1").getValue()).trim();
-  const clientGroups = parsePreviewData(previewData);
-  const clientNames = Object.keys(clientGroups);
+  const clientNames = Object.keys(invoiceData);
 
   if (clientNames.length === 0) {
-    ui.alert("No client data found in the preview sheet.");
+    ui.alert("No client data to invoice.");
     return;
   }
 
@@ -380,9 +298,9 @@ function generateAndSaveInvoices() {
   const invoiceRecords = [];
 
   for (const clientName of clientNames) {
-    const clientData = clientGroups[clientName];
+    const clientData = invoiceData[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, period);
+    const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr);
     SpreadsheetApp.flush();
 
     const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, timestamp);
@@ -399,43 +317,8 @@ function generateAndSaveInvoices() {
     activeSpreadsheet.deleteSheet(invoiceSheet);
   }
 
-  updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period);
+  updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr);
   return { rootFolder, generatedFiles, clientInvoiceFiles };
-}
-
-/**
- * Parses the preview data to group line items by client, calculating total amounts for each client.
- * It identifies the header row and processes subsequent rows until it encounters a total row or empty client name.
- */
-function parsePreviewData(data) {
-  const clients = {};
-
-  let headerIndex = 0;
-  for (let i = 0; i < data.length; i++) {
-    if (String(data[i][PREVIEW_COL.CLIENT]).trim().toUpperCase() === "CLIENT") {
-      headerIndex = i;
-      break;
-    }
-  }
-
-  for (let i = headerIndex + 1; i < data.length; i++) {
-    const client = String(data[i][PREVIEW_COL.CLIENT]).trim();
-    const description = String(data[i][PREVIEW_COL.DESCRIPTION]).trim();
-    const units = Number(data[i][PREVIEW_COL.UNITS]) || 0;
-    const price = Number(data[i][PREVIEW_COL.PRICE]) || 0;
-    const total = Number(data[i][PREVIEW_COL.TOTAL]) || 0;
-
-    if (description.toUpperCase().startsWith("TOTAL -") || !client) continue;
-
-    if (!clients[client]) {
-      clients[client] = { items: [], total: 0 };
-    }
-
-    clients[client].items.push({ description, units, price, total });
-    clients[client].total += total;
-  }
-
-  return clients;
 }
 
 function getDueDate() {
