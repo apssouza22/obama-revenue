@@ -198,8 +198,10 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr) {
   const periodStr = formatPeriod(fromDate, toDate);
   const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices(clientInvoiceData, periodStr);
   updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
-  const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr);
-  showInvoiceDownloadLinks(rootFolder, generatedFiles, drafts);
+  const clientEmailMap = buildClientEmailMap();
+  const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr, clientEmailMap);
+  const whatsappLinks = buildWhatsAppLinksForClients(clientInvoiceFiles, periodStr, clientEmailMap);
+  showInvoiceResults(rootFolder, generatedFiles, drafts, whatsappLinks);
 }
 
 /**
@@ -561,7 +563,7 @@ function getOrCreateSubFolder(parentFolder, folderName) {
   return parentFolder.createFolder(sanitized);
 }
 
-function showInvoiceDownloadLinks(folder, files, drafts) {
+function showInvoiceResults(folder, files, drafts, whatsappLinks) {
   let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
   html += '<p>Invoices saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
   html += '<ul style="list-style: none; padding: 0;">';
@@ -580,10 +582,23 @@ function showInvoiceDownloadLinks(folder, files, drafts) {
     html += '<p style="font-size: 12px; color: #666;">Check your Gmail Drafts folder to review and send.</p>';
   }
 
+  if (whatsappLinks && whatsappLinks.length > 0) {
+    html += '<hr style="border: none; border-top: 1px solid #ddd; margin: 12px 0;">';
+    html += '<p style="font-weight: bold; margin-bottom: 8px;">WhatsApp contacts</p>';
+    html += '<ul style="list-style: none; padding: 0;">';
+    for (const link of whatsappLinks) {
+      html += '<li style="margin: 8px 0;">';
+      html += '<a href="' + link.url + '" target="_blank" style="text-decoration: none;">';
+      html += '💬 ' + link.name + '</a></li>';
+    }
+    html += '</ul>';
+  }
+
   html += '</div>';
 
+  const dialogHeight = whatsappLinks && whatsappLinks.length > 0 ? 450 : 350;
   SpreadsheetApp.getUi().showModalDialog(
-      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(350),
+      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(dialogHeight),
       "Invoices Generated"
   );
 }
@@ -1052,8 +1067,91 @@ function extractInvoiceRecipientEmail(raw) {
   return matches[0] || "";
 }
 
-function createDraftEmailsForClients(ss, clientInvoiceFiles, period) {
-  const clientEmailMap = buildClientEmailMap();
+function normalizeIrishPhoneDigits(digits) {
+  if (!digits) {
+    return "";
+  }
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith("353")) {
+    return digits;
+  }
+  if (digits.startsWith("0") && digits.length >= 10 && digits.length <= 11) {
+    return "353" + digits.slice(1);
+  }
+  if (digits.length === 9 && digits.charAt(0) === "8") {
+    return "353" + digits;
+  }
+  return digits;
+}
+
+function extractPhoneFromContact(raw) {
+  const s = String(raw || "").replace(/\([A-Za-z][^)]*\)/g, " ");
+  const re = /\+?\d[\d\s().-]{7,}\d/g;
+  const matches = s.match(re) || [];
+  let best = "";
+
+  for (const match of matches) {
+    const digits = normalizeIrishPhoneDigits(match.replace(/\D/g, ""));
+    if (digits.length < 10) {
+      continue;
+    }
+    if (digits.length > best.length) {
+      best = digits;
+    }
+  }
+
+  return best.length >= 10 ? best : "";
+}
+
+function createWhatsupContactLink(phone, message) {
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (digits.length < 10) {
+    return "";
+  }
+  const base = "https://wa.me/" + digits;
+  if (!message) {
+    return base;
+  }
+  return base + "?text=" + encodeURIComponent(message);
+}
+
+function buildInvoiceWhatsAppMessage(clientName, period) {
+  return "Dear " + clientName + ",\n\n"
+      + "Please find your invoice and report for the " + period + ".\n\n"
+      + "If you have any questions, please don't hesitate to reach out.\n\n"
+      + "Best regards,\n"
+      + "Ernando Reis";
+}
+
+function buildWhatsAppLinksForClients(clientInvoiceFiles, period, clientEmailMap) {
+  const links = [];
+
+  for (const clientName of Object.keys(clientInvoiceFiles)) {
+    const clientInfo = clientEmailMap[clientName.toLowerCase()];
+    if (!clientInfo || !clientInfo.email) {
+      continue;
+    }
+
+    const phone = extractPhoneFromContact(clientInfo.email);
+    if (!phone) {
+      continue;
+    }
+
+    const message = buildInvoiceWhatsAppMessage(clientInfo.name, period);
+    const url = createWhatsupContactLink(phone, message);
+    if (!url) {
+      continue;
+    }
+
+    links.push({ name: clientInfo.name, url: url });
+  }
+
+  return links;
+}
+
+function createDraftEmailsForClients(ss, clientInvoiceFiles, period, clientEmailMap) {
   const drafts = [];
 
   for (const clientName of Object.keys(clientInvoiceFiles)) {
