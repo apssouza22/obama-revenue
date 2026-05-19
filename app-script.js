@@ -1014,9 +1014,21 @@ function buildClientEmailMap() {
 function createDraftEmail(clientName, contactEmail, period, attachments) {
   const subject = "Invoice - " + clientName + " - " + period;
   const body = "Dear " + clientName + ",\n\n"
-      + "Please find attached your invoice and invoice report for the period " + period + ".\n\n"
+      + "Please find attached your invoice and report for the " + period + ".\n\n"
+      + "Please transfer the amount to the following account:\n\n"
+      + "ERNANDO REIS\n"
+      + "BANK: PERMANENT TSB\n"
+      + "SORT CODE:990658\n"
+      + "ACCOUNT N: 26297494\n"
+      + "IBAN: IE53IPBS99065826297494\n"
+      + "BIC: IPBSIE2D\n"
+      + "\n\n"
       + "If you have any questions, please don't hesitate to reach out.\n\n"
-      + "Best regards";
+      + "Ernando Reis\n"
+      + "Dublin - Ireland\n"
+      + "+353873560790\n"
+      + "ernando.mabs2@gmail.com\n\n"
+      + "Best regards\n";
 
   return GmailApp.createDraft(contactEmail, subject, body, {
     attachments: attachments.map(function(f) { return f.getAs(MimeType.PDF); }),
