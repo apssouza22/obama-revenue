@@ -541,7 +541,7 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, t
     muteHttpExceptions: true,
   });
 
-  const fileName = "Invoice_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
+  const fileName = "Statement_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
   const blob = response.getBlob().setName(fileName);
   return folder.createFile(blob);
 }
@@ -889,7 +889,7 @@ function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoice
   const clientFolder = getOrCreateSubFolder(rootFolder, selectedClient);
   const reportFolder = getOrCreateSubFolder(clientFolder, "report");
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
-  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient + "_Report", timestamp);
+  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient, timestamp);
 
   activeSpreadsheet.deleteSheet(reportSheet);
   return {reportFolder, file};
@@ -1029,17 +1029,20 @@ function buildClientEmailMap() {
 function createDraftEmail(clientName, contactEmail, period, attachments) {
   const subject = "Invoice - " + clientName + " - " + period;
   const body = "Dear " + clientName + ",\n\n"
-      + "Please find attached your invoice and report for the " + period + ".\n\n"
-      + "Please transfer the amount to the following account:\n\n"
+      + "Please find your invoice and statement attached.\n\n"
+      + "Payment Details:\n\n"
       + "ERNANDO REIS\n"
       + "BANK: PERMANENT TSB\n"
       + "SORT CODE:990658\n"
       + "ACCOUNT N: 26297494\n"
       + "IBAN: IE53IPBS99065826297494\n"
       + "BIC: IPBSIE2D\n"
+      + "\n"
+      + "REVOLUT: @nnandoreis"
       + "\n\n"
       + "If you have any questions, please don't hesitate to reach out.\n\n"
       + "Ernando Reis\n"
+      + "T/A WINDOW CLEANING OBAMA\n\n"
       + "Dublin - Ireland\n"
       + "+353873560790\n"
       + "ernando.mabs2@gmail.com\n\n"
