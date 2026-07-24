@@ -541,7 +541,7 @@ function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, in
   reconSheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
 }
 
-function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, timestamp) {
+function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, timestamp, filePrefix) {
   const url = "https://docs.google.com/spreadsheets/d/" + activeSpreadsheet.getId() + "/export?" +
       "format=pdf&gid=" + sheet.getSheetId() +
       "&size=A4&portrait=true&fitw=true&gridlines=false" +
@@ -552,7 +552,8 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, t
     muteHttpExceptions: true,
   });
 
-  const fileName = "Invoice_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
+  const prefix = filePrefix || "Invoice";
+  const fileName = prefix + "_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
   const blob = response.getBlob().setName(fileName);
   return folder.createFile(blob);
 }
@@ -900,7 +901,7 @@ function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoice
   const clientFolder = getOrCreateSubFolder(rootFolder, selectedClient);
   const reportFolder = getOrCreateSubFolder(clientFolder, "report");
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
-  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient + "_Report", timestamp);
+  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient, timestamp, "Statement");
 
   activeSpreadsheet.deleteSheet(reportSheet);
   return {reportFolder, file};
