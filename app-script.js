@@ -43,7 +43,7 @@ function generateInvoicesPrompt() {
 
     <label for="client">Client</label>
     <select id="client">
-      <option value="all">All Clients</option>
+<!--      <option value="all">All Clients</option>-->
       ${clientOptions}
     </select>
 
@@ -52,6 +52,12 @@ function generateInvoicesPrompt() {
 
     <label for="toDate">To Date</label>
     <input type="date" id="toDate" />
+
+    <label for="status">Status</label>
+    <select id="status">
+      <option value="Pending" selected>Pending</option>
+      <option value="Paid">Paid</option>
+    </select>
 
     <div id="error"></div>
 
@@ -65,6 +71,7 @@ function generateInvoicesPrompt() {
         var client = document.getElementById('client').value;
         var from = document.getElementById('fromDate').value;
         var to = document.getElementById('toDate').value;
+        var status = document.getElementById('status').value;
         if (!from || !to) {
           var el = document.getElementById('error');
           el.textContent = 'Please select dates.';
@@ -81,12 +88,12 @@ function generateInvoicesPrompt() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .generateInvoiceAndReport(client, from, to);
+          .generateInvoiceAndReport(client, from, to, status);
       }
     </script>
   `)
   .setWidth(320)
-  .setHeight(300);
+  .setHeight(360);
 
   SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
@@ -158,7 +165,7 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
  * Main function to generate invoices from executed worksheet rows for the selected client and date range.
  * It groups rows, updates the status to "Sent", and triggers invoice PDF generation.
  */
-function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr) {
+function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -196,7 +203,7 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr) {
   }
   const clientInvoiceData = getClientInvoiceData(groupedByClient);
   const periodStr = formatPeriod(fromDate, toDate);
-  const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices(clientInvoiceData, periodStr);
+  const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus);
   updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   const clientEmailMap = buildClientEmailMap();
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr, clientEmailMap);
@@ -351,7 +358,7 @@ const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
 /**
  * Generates invoices from in-memory client line items, saves PDFs in Google Drive, and updates the reconciliation sheet.
  */
-function generateAndSaveInvoices(invoiceData, periodStr) {
+function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
   const templateSheet = activeSpreadsheet.getSheetByName(TEMPLATE_SHEET_NAME);
@@ -394,7 +401,7 @@ function generateAndSaveInvoices(invoiceData, periodStr) {
     activeSpreadsheet.deleteSheet(invoiceSheet);
   }
 
-  updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr);
+  updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr, invoiceStatus);
   return { rootFolder, generatedFiles, clientInvoiceFiles };
 }
 
@@ -506,16 +513,19 @@ function updateInvoiceTotalDue(sheet, colMap, totalValue) {
   }
 }
 
-function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period) {
+function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, invoiceStatus) {
   let reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
   const tz = Session.getScriptTimeZone();
 
   if (!reconSheet) {
     reconSheet = activeSpreadsheet.insertSheet(RECONCILIATION_SHEET_NAME);
-    const headers = ["Client", "Invoice Number", "Period", "Total", "Due Date", "Status"];
+    const headers = ["Client", "Invoice Number", "Period", "Total", "Due Date", "Status", "Paid Date"];
     reconSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
     reconSheet.setFrozenRows(1);
   }
+
+  const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
+  const today = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy");
 
   const newRows = invoiceRecords.map(record => [
     record.client,
@@ -523,7 +533,8 @@ function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period) {
     period,
     record.total,
     Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy"),
-    "Pending",
+    invoiceStatus,
+    isPaid ? today : "",
   ]);
 
   const lastRow = Math.max(reconSheet.getLastRow(), 1);
@@ -541,7 +552,7 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, t
     muteHttpExceptions: true,
   });
 
-  const fileName = "Statement_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
+  const fileName = "Invoice_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
   const blob = response.getBlob().setName(fileName);
   return folder.createFile(blob);
 }
@@ -889,7 +900,7 @@ function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoice
   const clientFolder = getOrCreateSubFolder(rootFolder, selectedClient);
   const reportFolder = getOrCreateSubFolder(clientFolder, "report");
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
-  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient, timestamp);
+  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient + "_Report", timestamp);
 
   activeSpreadsheet.deleteSheet(reportSheet);
   return {reportFolder, file};
