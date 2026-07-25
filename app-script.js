@@ -3,7 +3,7 @@ function onOpen() {
   .createMenu('Obama Finance')
   .addItem('Invoice - Generate', 'generateInvoicesPrompt')
   .addSeparator()
-  .addItem('Invoice - Report', 'generateInvoiceReport')
+  .addItem('Statement - Generate', 'generateInvoiceReport')
   .addSeparator()
   .addItem('Worksheet - Refresh weekly totals', 'refreshWeeklyTotalsSheet')
   .addSeparator()
@@ -43,7 +43,8 @@ function generateInvoicesPrompt() {
 
     <label for="client">Client</label>
     <select id="client">
-<!--      <option value="all">All Clients</option>-->
+      <option value="">Select Client</option>
+      <option value="all">All Clients</option>
       ${clientOptions}
     </select>
 
@@ -72,6 +73,10 @@ function generateInvoicesPrompt() {
         var from = document.getElementById('fromDate').value;
         var to = document.getElementById('toDate').value;
         var status = document.getElementById('status').value;
+        if (!client) {
+          alert('Please select a client.');
+          return;
+        }
         if (!from || !to) {
           var el = document.getElementById('error');
           el.textContent = 'Please select dates.';
@@ -851,6 +856,8 @@ function generateInvoiceReport() {
 
     <label for="client">Client</label>
     <select id="client">
+      <option value="">Select Client</option>
+      <option value="all">All Clients</option>
       ${clientOptions}
     </select>
 
@@ -909,8 +916,31 @@ function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoice
 
 function processInvoiceReport(selectedClient) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const invoices = getClientInvoices(activeSpreadsheet, selectedClient);
   const ui = SpreadsheetApp.getUi();
+
+  if (selectedClient === "all") {
+    const clients = getClients()
+        .map(c => c.clientName)
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    const generatedFiles = [];
+    const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
+
+    for (const clientName of clients) {
+      const invoices = getClientInvoices(activeSpreadsheet, clientName);
+      if (invoices.length === 0) continue;
+      const { file } = generateAndSaveInvoiceReport(activeSpreadsheet, clientName, invoices);
+      generatedFiles.push(file);
+    }
+
+    if (generatedFiles.length === 0) {
+      ui.alert("No invoices found for any client.");
+      return;
+    }
+    showAllReportResults(rootFolder, generatedFiles);
+    return;
+  }
+
+  const invoices = getClientInvoices(activeSpreadsheet, selectedClient);
   if (invoices.length === 0) {
     ui.alert(`No invoices found for client "${selectedClient}".`);
     return;
@@ -1195,6 +1225,26 @@ function showReportDownloadLink(folder, file) {
   SpreadsheetApp.getUi().showModalDialog(
       HtmlService.createHtmlOutput(html).setWidth(500).setHeight(150),
       "Invoice Report Generated"
+  );
+}
+
+function showAllReportResults(folder, files) {
+  let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
+  html += '<p>' + files.length + ' statement(s) saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
+  html += '<ul style="list-style: none; padding: 0;">';
+
+  for (const file of files) {
+    html += '<li style="margin: 8px 0;">';
+    html += '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">';
+    html += '📄 ' + file.getName() + '</a></li>';
+  }
+
+  html += '</ul></div>';
+
+  const dialogHeight = Math.min(150 + files.length * 30, 500);
+  SpreadsheetApp.getUi().showModalDialog(
+      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(dialogHeight),
+      "Statements Generated"
   );
 }
 
