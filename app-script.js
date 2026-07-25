@@ -546,7 +546,7 @@ function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, in
   reconSheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
 }
 
-function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, timestamp, filePrefix) {
+function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, timestamp, filePrefix, replaceExisting) {
   const url = "https://docs.google.com/spreadsheets/d/" + activeSpreadsheet.getId() + "/export?" +
       "format=pdf&gid=" + sheet.getSheetId() +
       "&size=A4&portrait=true&fitw=true&gridlines=false" +
@@ -558,8 +558,19 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, t
   });
 
   const prefix = filePrefix || "Invoice";
-  const fileName = prefix + "_" + sanitizeSheetName(clientName) + "_" + timestamp + ".pdf";
+  const sanitizedClient = sanitizeSheetName(clientName);
+  const fileName = replaceExisting
+      ? prefix + "_" + sanitizedClient + ".pdf"
+      : prefix + "_" + sanitizedClient + "_" + timestamp + ".pdf";
   const blob = response.getBlob().setName(fileName);
+
+  if (replaceExisting) {
+    const existing = folder.getFilesByName(fileName);
+    while (existing.hasNext()) {
+      existing.next().setTrashed(true);
+    }
+  }
+
   return folder.createFile(blob);
 }
 
@@ -907,8 +918,7 @@ function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoice
   const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
   const clientFolder = getOrCreateSubFolder(rootFolder, selectedClient);
   const reportFolder = getOrCreateSubFolder(clientFolder, "report");
-  const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
-  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient, timestamp, "Statement");
+  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient, null, "Statement", true);
 
   activeSpreadsheet.deleteSheet(reportSheet);
   return {reportFolder, file};
