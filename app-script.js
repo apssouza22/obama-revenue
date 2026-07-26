@@ -1,6 +1,29 @@
+const MOBILE_SHEET_NAME = "Mobile";
+
+const MOBILE_ROW = {
+  TITLE: 1,
+  INSTRUCTION: 2,
+  CLIENT: 3,
+  FROM_DATE: 4,
+  TO_DATE: 5,
+  STATUS: 6,
+  GENERATE_TRIGGER: 7,
+  MESSAGE: 8,
+};
+
+const MOBILE_COL = {
+  LABEL: 1,
+  VALUE: 2,
+  CLIENT_OPTIONS: 4,
+};
+
 function onOpen() {
+
   SpreadsheetApp.getUi()
   .createMenu('Obama Finance')
+  .addItem('Mobile - Setup', 'setupMobileTrigger')
+  .addItem('Mobile - Generate Invoice', 'runMobileInvoiceGeneration')
+  .addSeparator()
   .addItem('Invoice - Generate', 'generateInvoicesPrompt')
   .addSeparator()
   .addItem('Statement - Generate', 'generateInvoiceReport')
@@ -13,6 +36,325 @@ function onOpen() {
   .addSeparator()
   .addItem('Script version', 'showScriptInstallVersion')
   .addToUi();
+
+  ensureMobileControlSheet();
+}
+
+function createMobileFeedback(sheet) {
+  return {
+    alert: (message) => mobileNotify(sheet, message, true),
+    showInvoiceResults: (folder, files, drafts, whatsappLinks) =>
+      mobileShowInvoiceResults(sheet, folder, files, drafts, whatsappLinks),
+  };
+}
+
+function mobileNotify(sheet, message, isError) {
+  const cell = sheet.getRange(MOBILE_ROW.MESSAGE, MOBILE_COL.VALUE);
+  cell.setValue(message).setWrap(true);
+  cell.setFontColor(isError ? "#c00" : "#2e7d32");
+  const toastMessage = String(message).split("\n")[0];
+  SpreadsheetApp.getActiveSpreadsheet().toast(toastMessage, "Obama Finance", isError ? 8 : 5);
+  SpreadsheetApp.flush();
+}
+
+function mobileShowInvoiceResults(sheet, folder, files, drafts, whatsappLinks) {
+  const lines = [
+    "Invoices saved to " + INVOICE_FOLDER_NAME + " folder.",
+    folder.getUrl(),
+    "",
+    files.length + " invoice(s) generated:",
+  ];
+
+  for (const file of files) {
+    lines.push(file.getName() + ": " + file.getUrl());
+  }
+
+  if (drafts && drafts.length > 0) {
+    lines.push("");
+    lines.push("Draft emails created for: " + drafts.join(", "));
+  }
+
+  if (whatsappLinks && whatsappLinks.length > 0) {
+    lines.push("");
+    lines.push("WhatsApp:");
+    for (const link of whatsappLinks) {
+      lines.push(link.name + ": " + link.url);
+    }
+  }
+
+  mobileNotify(sheet, lines.join("\n"), false);
+}
+
+function userAlert(feedback, message) {
+  if (feedback) {
+    feedback.alert(message);
+  } else {
+    SpreadsheetApp.getUi().alert(message);
+  }
+}
+
+function formatDateForApi(value) {
+  const date = parseSheetDate(value);
+  if (!date) {
+    return "";
+  }
+  return Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM-dd");
+}
+
+function parseSheetDate(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return value;
+  }
+
+  if (typeof value === "number" && !isNaN(value)) {
+    const serialDate = new Date(Math.round((value - 25569) * 86400000));
+    return isNaN(serialDate.getTime()) ? null : serialDate;
+  }
+
+  const text = String(value || "").trim();
+  if (!text) {
+    return null;
+  }
+
+  const dmyMatch = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmyMatch) {
+    const parsed = new Date(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]));
+    return isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  const ymdMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymdMatch) {
+    const parsed = new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]));
+    return isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  const parsed = new Date(text);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function isMobileCheckboxChecked(e) {
+  return e.value === "TRUE" || e.value === true;
+}
+
+function mobileGenerationStarted(sheet) {
+  mobileNotify(sheet, "Generating invoices...", false);
+  SpreadsheetApp.flush();
+}
+
+function getClientsSilent() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(CLIENTS_SHEET_NAME);
+  if (!sheet) {
+    return [];
+  }
+
+  const data = sheet.getDataRange().getValues();
+  const rows = data.slice(1);
+
+  return rows
+  .filter(row => String(row[CLIENTS_COL.CLIENT_NAME]).trim() !== "")
+  .map(row => ({
+    clientName: String(row[CLIENTS_COL.CLIENT_NAME]).trim(),
+    paymentIdentification: String(row[CLIENTS_COL.PAYMENT_IDENTIFICATION]).trim(),
+    contactEmail: String(row[CLIENTS_COL.CONTACT_EMAIL]).trim(),
+  }));
+}
+
+function getMobileClientNames() {
+  const clients = getClientsSilent()
+  .map(c => c.clientName)
+  .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  return ["All Clients", ...clients];
+}
+
+function applyMobileClientValidation(sheet) {
+  const clientNames = getMobileClientNames();
+  const optionsCol = MOBILE_COL.CLIENT_OPTIONS;
+  const optionsRange = sheet.getRange(1, optionsCol, clientNames.length, 1);
+
+  optionsRange.clearContent();
+  optionsRange.setValues(clientNames.map(name => [name]));
+  sheet.hideColumns(optionsCol);
+
+  const clientRule = SpreadsheetApp.newDataValidation()
+  .requireValueInRange(optionsRange, true)
+  .setAllowInvalid(false)
+  .build();
+  sheet.getRange(MOBILE_ROW.CLIENT, MOBILE_COL.VALUE).setDataValidation(clientRule);
+}
+
+function ensureMobileControlSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(MOBILE_SHEET_NAME);
+
+  if (!sheet) {
+    sheet = ss.insertSheet(MOBILE_SHEET_NAME);
+  }
+
+  sheet.getRange("A1:B20").breakApart();
+
+  sheet.getRange(MOBILE_ROW.TITLE, MOBILE_COL.LABEL)
+  .setValue("Obama Finance")
+  .setFontWeight("bold")
+  .setFontSize(14);
+
+  sheet.getRange(MOBILE_ROW.INSTRUCTION, MOBILE_COL.LABEL)
+  .setValue("Run Obama Finance → Mobile - Setup once on desktop. Fill the form below, then check Generate Invoice.")
+  .setFontSize(10)
+  .setFontColor("#666666")
+  .setWrap(true);
+
+  const labels = [
+    [MOBILE_ROW.CLIENT, "Client"],
+    [MOBILE_ROW.FROM_DATE, "From Date"],
+    [MOBILE_ROW.TO_DATE, "To Date"],
+    [MOBILE_ROW.STATUS, "Status"],
+    [MOBILE_ROW.GENERATE_TRIGGER, "Generate Invoice"],
+    [MOBILE_ROW.MESSAGE, "Result"],
+  ];
+
+  for (const [row, label] of labels) {
+    sheet.getRange(row, MOBILE_COL.LABEL).setValue(label).setFontWeight("bold");
+  }
+
+  applyMobileClientValidation(sheet);
+
+  const statusRule = SpreadsheetApp.newDataValidation()
+  .requireValueInList(["Pending", "Paid"], true)
+  .setAllowInvalid(false)
+  .build();
+  const statusCell = sheet.getRange(MOBILE_ROW.STATUS, MOBILE_COL.VALUE);
+  statusCell.setDataValidation(statusRule);
+  if (!statusCell.getValue()) {
+    statusCell.setValue("Pending");
+  }
+
+  const dateFormat = "dd/MM/yyyy";
+  const today = new Date();
+
+  const fromCell = sheet.getRange(MOBILE_ROW.FROM_DATE, MOBILE_COL.VALUE);
+  const toCell = sheet.getRange(MOBILE_ROW.TO_DATE, MOBILE_COL.VALUE);
+
+  fromCell.setNumberFormat(dateFormat);
+  if (!(fromCell.getValue() instanceof Date)) {
+    fromCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
+  }
+
+  toCell.setNumberFormat(dateFormat);
+  if (!(toCell.getValue() instanceof Date)) {
+    toCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
+  }
+
+  const triggerCell = sheet.getRange(MOBILE_ROW.GENERATE_TRIGGER, MOBILE_COL.VALUE);
+  const triggerValidation = triggerCell.getDataValidation();
+  if (!triggerValidation || triggerValidation.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.CHECKBOX) {
+    triggerCell.insertCheckboxes();
+  }
+  triggerCell.setValue(false);
+  sheet.getRange(MOBILE_ROW.MESSAGE, MOBILE_COL.VALUE).setWrap(true);
+  sheet.setColumnWidth(MOBILE_COL.LABEL, 140);
+  sheet.setColumnWidth(MOBILE_COL.VALUE, 260);
+  sheet.setFrozenRows(MOBILE_ROW.INSTRUCTION);
+}
+
+function generateInvoicesFromMobileSheet(sheet) {
+  const client = String(sheet.getRange(MOBILE_ROW.CLIENT, MOBILE_COL.VALUE).getValue()).trim();
+  const fromDate = sheet.getRange(MOBILE_ROW.FROM_DATE, MOBILE_COL.VALUE).getValue();
+  const toDate = sheet.getRange(MOBILE_ROW.TO_DATE, MOBILE_COL.VALUE).getValue();
+  const status = String(sheet.getRange(MOBILE_ROW.STATUS, MOBILE_COL.VALUE).getValue()).trim() || "Pending";
+
+  if (!client) {
+    mobileNotify(sheet, "Select a client.", true);
+    return;
+  }
+
+  const fromStr = formatDateForApi(fromDate);
+  const toStr = formatDateForApi(toDate);
+  if (!fromStr || !toStr) {
+    mobileNotify(sheet, "Select valid from and to dates.", true);
+    return;
+  }
+
+  mobileGenerationStarted(sheet);
+
+  const selectedClient = client === "All Clients" ? "all" : client;
+  const feedback = createMobileFeedback(sheet);
+  generateInvoiceAndReport(selectedClient, fromStr, toStr, status, feedback);
+}
+
+function runMobileInvoiceGeneration() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MOBILE_SHEET_NAME);
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert(`Sheet "${MOBILE_SHEET_NAME}" not found.`);
+    return;
+  }
+
+  try {
+    generateInvoicesFromMobileSheet(sheet);
+  } catch (err) {
+    mobileNotify(sheet, err.message || String(err), true);
+  }
+}
+
+function setupMobileTrigger() {
+  ensureMobileControlSheet();
+  const triggerInstalled = installMobileEditTrigger();
+  const message = triggerInstalled
+      ? "The Mobile sheet is ready. You can now use the Generate Invoice checkbox on your phone."
+      : "Mobile sheet updated, but the edit trigger could not be installed. Use Mobile - Generate Invoice from the menu, or run setup again.";
+  SpreadsheetApp.getUi().alert("Mobile setup complete", message, SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+function installMobileEditTrigger() {
+  const handlerName = "handleMobileSheetEdit";
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const triggers = ScriptApp.getProjectTriggers();
+  const mobileEditTriggers = triggers.filter(trigger =>
+    trigger.getHandlerFunction() === handlerName &&
+    trigger.getEventType() === ScriptApp.EventType.ON_EDIT
+  );
+
+  for (let i = 1; i < mobileEditTriggers.length; i++) {
+    ScriptApp.deleteTrigger(mobileEditTriggers[i]);
+  }
+
+  if (mobileEditTriggers.length > 0) {
+    return true;
+  }
+
+  ScriptApp.newTrigger(handlerName)
+  .forSpreadsheet(ss.getId())
+  .onEdit()
+  .create();
+  return true;
+}
+
+function handleMobileSheetEdit(e) {
+  if (!e || !e.range) {
+    return;
+  }
+
+  const sheet = e.range.getSheet();
+  if (sheet.getName() !== MOBILE_SHEET_NAME) {
+    return;
+  }
+
+  if (e.range.getRow() !== MOBILE_ROW.GENERATE_TRIGGER || e.range.getColumn() !== MOBILE_COL.VALUE) {
+    return;
+  }
+
+  if (!isMobileCheckboxChecked(e)) {
+    return;
+  }
+
+  try {
+    generateInvoicesFromMobileSheet(sheet);
+  } catch (err) {
+    mobileNotify(sheet, err.message || String(err), true);
+  } finally {
+    e.range.setValue(false);
+    SpreadsheetApp.flush();
+  }
 }
 
 function showScriptInstallVersion() {
@@ -137,7 +479,7 @@ function formatPeriod(fromDate, toDate) {
  * @param toDate
  * @returns {boolean}
  */
-function checkExistingInvoices(grouped, fromDate, toDate) {
+function checkExistingInvoices(grouped, fromDate, toDate, feedback) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
   if (!reconSheet) return false;
@@ -159,7 +501,8 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
   if (duplicates.length === 0) return false;
 
   const uniqueClients = [...new Set(duplicates)];
-  SpreadsheetApp.getUi().alert(
+  userAlert(
+      feedback,
       "Invoices already exist for the following clients in period " + periodStr + ":\n\n" +
       uniqueClients.join("\n")
   );
@@ -170,13 +513,13 @@ function checkExistingInvoices(grouped, fromDate, toDate) {
  * Main function to generate invoices from executed worksheet rows for the selected client and date range.
  * It groups rows, updates the status to "Sent", and triggers invoice PDF generation.
  */
-function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus) {
+function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus, feedback) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
   if (!source) {
-    SpreadsheetApp.getUi().alert(`Sheet "${SOURCE_SHEET_NAME}" not found.`);
+    userAlert(feedback, `Sheet "${SOURCE_SHEET_NAME}" not found.`);
     return;
   }
 
@@ -190,30 +533,35 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
 
     if (!statusMatch || !clientMatch) return false;
 
-    const execDate = r[COL.EXECUTION_DATE];
-    if (!(execDate instanceof Date)) return false;
+    const execDate = parseSheetDate(r[COL.EXECUTION_DATE]);
+    if (!execDate) return false;
     return execDate >= fromDate && execDate <= toDate;
   });
 
   if (executedRows.length === 0) {
     const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
     const clientMsg = filterAllClients ? "" : ` for client "${selectedClient}"`;
-    SpreadsheetApp.getUi().alert(`No executed records found${clientMsg}${periodMsg}.`);
+    userAlert(feedback, `No executed records found${clientMsg}${periodMsg}.`);
     return;
   }
 
   const groupedByClient = groupByClient(executedRows);
-  if (checkExistingInvoices(groupedByClient, fromDate, toDate)) {
+  if (checkExistingInvoices(groupedByClient, fromDate, toDate, feedback)) {
     return;
   }
   const clientInvoiceData = getClientInvoiceData(groupedByClient);
   const periodStr = formatPeriod(fromDate, toDate);
-  const {rootFolder, generatedFiles, clientInvoiceFiles} = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus);
+  const saveResult = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus, feedback);
+  if (!saveResult) {
+    return;
+  }
+
+  const {rootFolder, generatedFiles, clientInvoiceFiles} = saveResult;
   updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   const clientEmailMap = buildClientEmailMap();
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr, clientEmailMap);
   const whatsappLinks = buildWhatsAppLinksForClients(clientInvoiceFiles, periodStr, clientEmailMap);
-  showInvoiceResults(rootFolder, generatedFiles, drafts, whatsappLinks);
+  showInvoiceResults(rootFolder, generatedFiles, drafts, whatsappLinks, feedback);
 }
 
 /**
@@ -268,8 +616,8 @@ function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDat
   for (let i = 1; i < data.length; i++) {
     const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
     const clientMatch = filterAllClients || String(data[i][COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
-    const execDate = data[i][COL.EXECUTION_DATE];
-    const dateMatch = execDate instanceof Date && execDate >= fromDate && execDate <= toDate;
+    const execDate = parseSheetDate(data[i][COL.EXECUTION_DATE]);
+    const dateMatch = execDate && execDate >= fromDate && execDate <= toDate;
 
     if (statusMatch && clientMatch && dateMatch) {
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
@@ -363,20 +711,19 @@ const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
 /**
  * Generates invoices from in-memory client line items, saves PDFs in Google Drive, and updates the reconciliation sheet.
  */
-function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus) {
+function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const ui = SpreadsheetApp.getUi();
   const templateSheet = activeSpreadsheet.getSheetByName(TEMPLATE_SHEET_NAME);
 
   if (!templateSheet) {
-    ui.alert(`Sheet "${TEMPLATE_SHEET_NAME}" not found.`);
+    userAlert(feedback, `Sheet "${TEMPLATE_SHEET_NAME}" not found.`);
     return;
   }
 
   const clientNames = Object.keys(invoiceData);
 
   if (clientNames.length === 0) {
-    ui.alert("No client data to invoice.");
+    userAlert(feedback, "No client data to invoice.");
     return;
   }
 
@@ -591,7 +938,12 @@ function getOrCreateSubFolder(parentFolder, folderName) {
   return parentFolder.createFolder(sanitized);
 }
 
-function showInvoiceResults(folder, files, drafts, whatsappLinks) {
+function showInvoiceResults(folder, files, drafts, whatsappLinks, feedback) {
+  if (feedback) {
+    feedback.showInvoiceResults(folder, files, drafts, whatsappLinks);
+    return;
+  }
+
   let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
   html += '<p>Invoices saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
   html += '<ul style="list-style: none; padding: 0;">';
@@ -678,24 +1030,11 @@ const COLOR_FULL_MATCH = "#b6d7a8";
 const COLOR_PARTIAL_MATCH = "#ffe599";
 
 function getClients() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(CLIENTS_SHEET_NAME);
-
-  if (!sheet) {
+  const clients = getClientsSilent();
+  if (clients.length === 0 && !SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CLIENTS_SHEET_NAME)) {
     SpreadsheetApp.getUi().alert(`Sheet "${CLIENTS_SHEET_NAME}" not found.`);
-    return [];
   }
-
-  const data = sheet.getDataRange().getValues();
-  const rows = data.slice(1);
-
-  return rows
-  .filter(row => String(row[CLIENTS_COL.CLIENT_NAME]).trim() !== "")
-  .map(row => ({
-    clientName: String(row[CLIENTS_COL.CLIENT_NAME]).trim(),
-    paymentIdentification: String(row[CLIENTS_COL.PAYMENT_IDENTIFICATION]).trim(),
-    contactEmail: String(row[CLIENTS_COL.CONTACT_EMAIL]).trim(),
-  }));
+  return clients;
 }
 
 function getPendingInvoices() {
