@@ -1,3 +1,8 @@
+/***
+ * ========================================================================================================================================
+ * Mobile support
+ * ========================================================================================================================================
+ */
 const MOBILE_SHEET_NAME = "Mobile";
 
 const MOBILE_ROW = {
@@ -21,9 +26,6 @@ function onOpen() {
 
   SpreadsheetApp.getUi()
   .createMenu('Obama Finance')
-  .addItem('Mobile - Setup', 'setupMobileTrigger')
-  .addItem('Mobile - Generate Invoice', 'runMobileInvoiceGeneration')
-  .addSeparator()
   .addItem('Invoice - Generate', 'generateInvoicesPrompt')
   .addSeparator()
   .addItem('Statement - Generate', 'generateInvoiceReport')
@@ -33,6 +35,8 @@ function onOpen() {
   .addItem('Reconcile - Update Statements', 'updateBankStatements')
   .addSeparator()
   .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
+  .addSeparator()
+  .addItem('Mobile - Setup', 'setupMobileTrigger')
   .addSeparator()
   .addItem('Script version', 'showScriptInstallVersion')
   .addToUi();
@@ -44,7 +48,7 @@ function createMobileFeedback(sheet) {
   return {
     alert: (message) => mobileNotify(sheet, message, true),
     showInvoiceResults: (folder, files, drafts, whatsappLinks) =>
-      mobileShowInvoiceResults(sheet, folder, files, drafts, whatsappLinks),
+        mobileShowInvoiceResults(sheet, folder, files, drafts, whatsappLinks),
   };
 }
 
@@ -310,8 +314,8 @@ function installMobileEditTrigger() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const triggers = ScriptApp.getProjectTriggers();
   const mobileEditTriggers = triggers.filter(trigger =>
-    trigger.getHandlerFunction() === handlerName &&
-    trigger.getEventType() === ScriptApp.EventType.ON_EDIT
+      trigger.getHandlerFunction() === handlerName &&
+      trigger.getEventType() === ScriptApp.EventType.ON_EDIT
   );
 
   for (let i = 1; i < mobileEditTriggers.length; i++) {
@@ -356,6 +360,12 @@ function handleMobileSheetEdit(e) {
     SpreadsheetApp.flush();
   }
 }
+
+/***
+ * ========================================================================================================================================
+ * End mobile support
+ * ========================================================================================================================================
+ */
 
 function showScriptInstallVersion() {
   SpreadsheetApp.getUi().alert("Obama Finance", SCRIPT_INSTALL_VERSION, SpreadsheetApp.getUi().ButtonSet.OK);
@@ -1269,8 +1279,8 @@ function processInvoiceReport(selectedClient) {
 
   if (selectedClient === "all") {
     const clients = getClients()
-        .map(c => c.clientName)
-        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    .map(c => c.clientName)
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
     const generatedFiles = [];
     const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
 
