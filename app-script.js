@@ -566,10 +566,10 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
     return;
   }
 
-  const {rootFolder, generatedFiles, clientInvoiceFiles} = saveResult;
+  const {rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers} = saveResult;
   updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   const clientEmailMap = buildClientEmailMap();
-  const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, periodStr, clientEmailMap);
+  const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, periodStr, clientEmailMap);
   const whatsappLinks = buildWhatsAppLinksForClients(clientInvoiceFiles, periodStr, clientEmailMap);
   showInvoiceResults(rootFolder, generatedFiles, drafts, whatsappLinks, feedback);
 }
@@ -738,9 +738,9 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
   }
 
   const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
-  const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmmss");
   const generatedFiles = [];
   const clientInvoiceFiles = {};
+  const clientInvoiceNumbers = {};
   const invoiceRecords = [];
 
   for (const clientName of clientNames) {
@@ -749,9 +749,10 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
     const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr);
     SpreadsheetApp.flush();
 
-    const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, timestamp);
+    const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
     generatedFiles.push(file);
     clientInvoiceFiles[clientName] = file;
+    clientInvoiceNumbers[clientName] = invoiceNumber;
 
     invoiceRecords.push({
       client: clientName,
@@ -764,7 +765,7 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
   }
 
   updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr, invoiceStatus);
-  return { rootFolder, generatedFiles, clientInvoiceFiles };
+  return { rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers };
 }
 
 function getDueDate() {
@@ -903,7 +904,7 @@ function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, in
   reconSheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
 }
 
-function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, timestamp, filePrefix, replaceExisting) {
+function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, fileSuffix, filePrefix, replaceExisting) {
   const url = "https://docs.google.com/spreadsheets/d/" + activeSpreadsheet.getId() + "/export?" +
       "format=pdf&gid=" + sheet.getSheetId() +
       "&size=A4&portrait=true&fitw=true&gridlines=false" +
@@ -918,7 +919,7 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, t
   const sanitizedClient = sanitizeSheetName(clientName);
   const fileName = replaceExisting
       ? prefix + "_" + sanitizedClient + ".pdf"
-      : prefix + "_" + sanitizedClient + "_" + timestamp + ".pdf";
+      : prefix + "_" + sanitizedClient + "_" + fileSuffix + ".pdf";
   const blob = response.getBlob().setName(fileName);
 
   if (replaceExisting) {
@@ -1427,8 +1428,8 @@ function buildClientEmailMap() {
   return emailMap;
 }
 
-function createDraftEmail(clientName, contactEmail, period, attachments) {
-  const subject = "Invoice - " + clientName + " - " + period;
+function createDraftEmail(clientName, contactEmail, invoiceNumber, period, attachments) {
+  const subject = "INVOICE - " + invoiceNumber + " - "  + clientName + " - " + period;
   const body = "Dear " + clientName + ",\n\n"
       + "Please find your invoice and statement attached.\n\n"
       + "Payment Details:\n\n"
@@ -1555,7 +1556,7 @@ function buildWhatsAppLinksForClients(clientInvoiceFiles, period, clientEmailMap
   return links;
 }
 
-function createDraftEmailsForClients(ss, clientInvoiceFiles, period, clientEmailMap) {
+function createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, period, clientEmailMap) {
   const drafts = [];
 
   for (const clientName of Object.keys(clientInvoiceFiles)) {
@@ -1563,11 +1564,12 @@ function createDraftEmailsForClients(ss, clientInvoiceFiles, period, clientEmail
     if (!clientInfo || !clientInfo.email) continue;
 
     const invoiceFile = clientInvoiceFiles[clientName];
+    const invoiceNumber = clientInvoiceNumbers[clientName];
     const invoices = getClientInvoices(ss, clientName);
     const { file: reportFile } = generateAndSaveInvoiceReport(ss, clientName, invoices);
     const toEmail = extractInvoiceRecipientEmail(clientInfo.email);
     if (!toEmail) continue;
-    createDraftEmail(clientInfo.name, toEmail, period, [invoiceFile, reportFile]);
+    createDraftEmail(clientInfo.name, toEmail, invoiceNumber, period, [invoiceFile, reportFile]);
     drafts.push(clientInfo.name);
   }
 
