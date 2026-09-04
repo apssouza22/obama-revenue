@@ -1497,7 +1497,14 @@ function buildClientEmailMap() {
   return emailMap;
 }
 
-function createDraftEmail(clientName, contactEmail, invoiceNumber, period, attachments) {
+function createDraftEmail(clientName, recipientEmails, invoiceNumber, period, attachments) {
+  const emails = Array.isArray(recipientEmails)
+      ? recipientEmails
+      : extractInvoiceRecipientEmails(recipientEmails);
+  if (emails.length === 0) {
+    return null;
+  }
+
   const subject = "INVOICE - " + invoiceNumber + " - "  + clientName + " - " + period;
   const body = "Dear " + clientName + ",\n\n"
       + "Please find your invoice and statement attached.\n\n"
@@ -1519,13 +1526,18 @@ function createDraftEmail(clientName, contactEmail, invoiceNumber, period, attac
       + "ernando.mabs2@gmail.com\n\n"
       + "Best regards\n";
 
-  return GmailApp.createDraft(contactEmail, subject, body, {
+  const options = {
     attachments: attachments.map(function(f) { return f.getAs(MimeType.PDF); }),
-  });
+  };
+  if (emails.length > 1) {
+    options.cc = emails.slice(1).join(",");
+  }
+
+  return GmailApp.createDraft(emails[0], subject, body, options);
 }
 
-function extractInvoiceRecipientEmail(raw) {
-  const s = String(raw || "");
+function extractEmailFromSegment(segment) {
+  const s = String(segment || "");
   const re = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
   const matches = [];
   let m;
@@ -1539,6 +1551,66 @@ function extractInvoiceRecipientEmail(raw) {
     }
   }
   return matches[0] || "";
+}
+
+function extractAllEmails(raw) {
+  const s = String(raw || "");
+  const re = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
+  const seen = {};
+  const emails = [];
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const key = m[0].toLowerCase();
+    if (seen[key]) {
+      continue;
+    }
+    seen[key] = true;
+    emails.push(m[0]);
+  }
+  return emails;
+}
+
+function splitContactEmailSegments(raw) {
+  return String(raw || "")
+      .replace(/\uFF1B/g, ";")
+      .split(";")
+      .map(function(segment) { return segment.trim(); })
+      .filter(function(segment) { return segment !== ""; });
+}
+
+function extractInvoiceRecipientEmails(raw) {
+  const normalized = String(raw || "").replace(/\uFF1B/g, ";");
+  const segments = splitContactEmailSegments(normalized);
+  if (segments.length <= 1) {
+    return extractAllEmails(normalized);
+  }
+
+  const seen = {};
+  const emails = [];
+
+  for (const segment of segments) {
+    const email = extractEmailFromSegment(segment);
+    if (!email) {
+      continue;
+    }
+    const key = email.toLowerCase();
+    if (seen[key]) {
+      continue;
+    }
+    seen[key] = true;
+    emails.push(email);
+  }
+
+  if (emails.length === 0) {
+    return extractAllEmails(normalized);
+  }
+
+  const allEmails = extractAllEmails(normalized);
+  if (allEmails.length > emails.length) {
+    return allEmails;
+  }
+
+  return emails;
 }
 
 function normalizeIrishPhoneDigits(digits) {
@@ -1636,9 +1708,9 @@ function createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumber
     const invoiceNumber = clientInvoiceNumbers[clientName];
     const invoices = getClientInvoices(ss, clientName);
     const { file: reportFile } = generateAndSaveInvoiceReport(ss, clientName, invoices);
-    const toEmail = extractInvoiceRecipientEmail(clientInfo.email);
-    if (!toEmail) continue;
-    createDraftEmail(clientInfo.name, toEmail, invoiceNumber, period, [invoiceFile, reportFile]);
+    const toEmails = extractInvoiceRecipientEmails(clientInfo.email);
+    if (toEmails.length === 0) continue;
+    createDraftEmail(clientInfo.name, toEmails, invoiceNumber, period, [invoiceFile, reportFile]);
     drafts.push(clientInfo.name);
   }
 
