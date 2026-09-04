@@ -12,8 +12,9 @@ const MOBILE_ROW = {
   FROM_DATE: 4,
   TO_DATE: 5,
   STATUS: 6,
-  GENERATE_TRIGGER: 7,
-  MESSAGE: 8,
+  PAYMENT_DATE: 7,
+  GENERATE_TRIGGER: 8,
+  MESSAGE: 9,
 };
 
 const MOBILE_COL = {
@@ -145,6 +146,10 @@ function mobileGenerationStarted(sheet) {
   SpreadsheetApp.flush();
 }
 
+function isMobileInvoicePaid(status) {
+  return String(status).trim().toLowerCase() === "paid";
+}
+
 function getClientsSilent() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(CLIENTS_SHEET_NAME);
@@ -195,7 +200,7 @@ function ensureMobileControlSheet() {
     sheet = ss.insertSheet(MOBILE_SHEET_NAME);
   }
 
-  sheet.getRange("A1:B20").breakApart();
+  sheet.getRange("A1:B25").breakApart();
 
   sheet.getRange(MOBILE_ROW.TITLE, MOBILE_COL.LABEL)
   .setValue("Obama Finance")
@@ -213,6 +218,7 @@ function ensureMobileControlSheet() {
     [MOBILE_ROW.FROM_DATE, "From Date"],
     [MOBILE_ROW.TO_DATE, "To Date"],
     [MOBILE_ROW.STATUS, "Status"],
+    [MOBILE_ROW.PAYMENT_DATE, "Payment Date"],
     [MOBILE_ROW.GENERATE_TRIGGER, "Generate Invoice"],
     [MOBILE_ROW.MESSAGE, "Result"],
   ];
@@ -238,6 +244,10 @@ function ensureMobileControlSheet() {
 
   const fromCell = sheet.getRange(MOBILE_ROW.FROM_DATE, MOBILE_COL.VALUE);
   const toCell = sheet.getRange(MOBILE_ROW.TO_DATE, MOBILE_COL.VALUE);
+  const paymentDateCell = sheet.getRange(MOBILE_ROW.PAYMENT_DATE, MOBILE_COL.VALUE);
+
+  sheet.showRows(MOBILE_ROW.PAYMENT_DATE, 1);
+  paymentDateCell.clearDataValidations();
 
   fromCell.setNumberFormat(dateFormat);
   if (!(fromCell.getValue() instanceof Date)) {
@@ -247,6 +257,11 @@ function ensureMobileControlSheet() {
   toCell.setNumberFormat(dateFormat);
   if (!(toCell.getValue() instanceof Date)) {
     toCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
+  }
+
+  paymentDateCell.setNumberFormat(dateFormat);
+  if (!parseSheetDate(paymentDateCell.getValue())) {
+    paymentDateCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
   }
 
   const triggerCell = sheet.getRange(MOBILE_ROW.GENERATE_TRIGGER, MOBILE_COL.VALUE);
@@ -279,11 +294,21 @@ function generateInvoicesFromMobileSheet(sheet) {
     return;
   }
 
+  let paymentDateStr = null;
+  if (isMobileInvoicePaid(status)) {
+    const paymentDate = sheet.getRange(MOBILE_ROW.PAYMENT_DATE, MOBILE_COL.VALUE).getValue();
+    paymentDateStr = formatDateForApi(paymentDate);
+    if (!paymentDateStr) {
+      mobileNotify(sheet, "Select a valid payment date.", true);
+      return;
+    }
+  }
+
   mobileGenerationStarted(sheet);
 
   const selectedClient = client === "All Clients" ? "all" : client;
   const feedback = createMobileFeedback(sheet);
-  generateInvoiceAndReport(selectedClient, fromStr, toStr, status, feedback);
+  generateInvoiceAndReport(selectedClient, fromStr, toStr, status, feedback, paymentDateStr);
 }
 
 function runMobileInvoiceGeneration() {
