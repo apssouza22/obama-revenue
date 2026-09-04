@@ -794,7 +794,7 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
   for (const clientName of clientNames) {
     const clientData = invoiceData[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const { sheet: invoiceSheet, invoiceNumber, dueDate: invoiceDueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate);
+    const { sheet: invoiceSheet, invoiceNumber, dueDate: invoiceDueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate, invoiceStatus);
     SpreadsheetApp.flush();
 
     const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
@@ -837,11 +837,18 @@ function resolveInvoiceDueDate(invoiceStatus, paymentDateStr) {
   return new Date();
 }
 
+function formatInvoiceDueDateLabel(invoiceStatus, dueDate) {
+  const tz = Session.getScriptTimeZone();
+  const formattedDate = Utilities.formatDate(dueDate, tz, "dd/MM/yyyy");
+  const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
+  return isPaid ? "PAID ON: " + formattedDate : "DUE DATE: " + formattedDate;
+}
+
 /**
  * Creates a new invoice sheet by copying the template, replacing placeholders with client data, and populating line items.
  * It generates a unique invoice number based on the current date and a random suffix.
  */
-function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period, dueDate) {
+function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period, dueDate, invoiceStatus) {
   const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
   const existing = ss.getSheetByName(sheetName);
   if (existing) ss.deleteSheet(existing);
@@ -854,7 +861,7 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, pe
   const invoiceNumber = Utilities.formatDate(now, tz, "yyyyMMdd") + String(Math.floor(Math.random() * 100) + 1);
 
   invoiceSheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(clientName);
-  invoiceSheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(Utilities.formatDate(dueDate, tz, "dd/MM/yyyy"));
+  invoiceSheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(formatInvoiceDueDateLabel(invoiceStatus, dueDate));
   invoiceSheet.createTextFinder("{{INVOICE_NUMBER}}").replaceAllWith(invoiceNumber);
   invoiceSheet.createTextFinder("{{PERIOD}}").replaceAllWith(period || "");
 
