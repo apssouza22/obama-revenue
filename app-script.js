@@ -407,10 +407,15 @@ function generateInvoicesPrompt() {
     <input type="date" id="toDate" />
 
     <label for="status">Status</label>
-    <select id="status">
+    <select id="status" onchange="togglePaymentDate()">
       <option value="Pending" selected>Pending</option>
       <option value="Paid">Paid</option>
     </select>
+
+    <div id="paymentDateGroup" style="display: none;">
+      <label for="paymentDate">Payment Date</label>
+      <input type="date" id="paymentDate" />
+    </div>
 
     <div id="error"></div>
 
@@ -420,22 +425,38 @@ function generateInvoicesPrompt() {
     </div>
 
     <script>
+      function togglePaymentDate() {
+        var isPaid = document.getElementById('status').value === 'Paid';
+        var group = document.getElementById('paymentDateGroup');
+        group.style.display = isPaid ? 'block' : 'none';
+        if (isPaid && !document.getElementById('paymentDate').value) {
+          document.getElementById('paymentDate').value = new Date().toISOString().split('T')[0];
+        }
+      }
+
       function submitForm() {
         var client = document.getElementById('client').value;
         var from = document.getElementById('fromDate').value;
         var to = document.getElementById('toDate').value;
         var status = document.getElementById('status').value;
+        var paymentDate = document.getElementById('paymentDate').value;
+        var el = document.getElementById('error');
+        el.style.display = 'none';
         if (!client) {
           alert('Please select a client.');
           return;
         }
         if (!from || !to) {
-          var el = document.getElementById('error');
           el.textContent = 'Please select dates.';
           el.style.display = 'block';
           return;
         }
-        var btn = document.getElementById('btnGenerate');
+        if (status === 'Paid' && !paymentDate) {
+          el.textContent = 'Please select a payment date.';
+          el.style.display = 'block';
+          return;
+        }
+        const btn = document.getElementById('btnGenerate');
         btn.textContent = 'Generating..';
         btn.disabled = true;
         google.script.run
@@ -445,12 +466,12 @@ function generateInvoicesPrompt() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .generateInvoiceAndReport(client, from, to, status);
+          .generateInvoiceAndReport(client, from, to, status, null, paymentDate || null);
       }
     </script>
   `)
   .setWidth(320)
-  .setHeight(360);
+  .setHeight(420);
 
   SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
@@ -523,7 +544,7 @@ function checkExistingInvoices(grouped, fromDate, toDate, feedback) {
  * Main function to generate invoices from executed worksheet rows for the selected client and date range.
  * It groups rows, updates the status to "Sent", and triggers invoice PDF generation.
  */
-function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus, feedback) {
+function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus, feedback, paymentDateStr) {
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -561,7 +582,7 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
   }
   const clientInvoiceData = getClientInvoiceData(groupedByClient);
   const periodStr = formatPeriod(fromDate, toDate);
-  const saveResult = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus, feedback);
+  const saveResult = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus, feedback, paymentDateStr);
   if (!saveResult) {
     return;
   }
@@ -721,7 +742,7 @@ const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
 /**
  * Generates invoices from in-memory client line items, saves PDFs in Google Drive, and updates the reconciliation sheet.
  */
-function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback) {
+function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback, paymentDateStr) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const templateSheet = activeSpreadsheet.getSheetByName(TEMPLATE_SHEET_NAME);
 
@@ -743,10 +764,12 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
   const clientInvoiceNumbers = {};
   const invoiceRecords = [];
 
+  const dueDate = resolveInvoiceDueDate(invoiceStatus, paymentDateStr);
+
   for (const clientName of clientNames) {
     const clientData = invoiceData[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const { sheet: invoiceSheet, invoiceNumber, dueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr);
+    const { sheet: invoiceSheet, invoiceNumber, dueDate: invoiceDueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate);
     SpreadsheetApp.flush();
 
     const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
@@ -758,7 +781,7 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
       client: clientName,
       invoiceNumber: invoiceNumber,
       total: clientData.total,
-      dueDate: dueDate,
+      dueDate: invoiceDueDate,
     });
 
     activeSpreadsheet.deleteSheet(invoiceSheet);
@@ -773,11 +796,27 @@ function getDueDate() {
   return new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
 
+function resolveInvoiceDueDate(invoiceStatus, paymentDateStr) {
+  const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
+  if (!isPaid) {
+    return getDueDate();
+  }
+
+  if (paymentDateStr) {
+    const parsed = parseSheetDate(paymentDateStr) || new Date(paymentDateStr + "T00:00:00");
+    if (!isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+
+  return new Date();
+}
+
 /**
  * Creates a new invoice sheet by copying the template, replacing placeholders with client data, and populating line items.
  * It generates a unique invoice number based on the current date and a random suffix.
  */
-function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period) {
+function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period, dueDate) {
   const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
   const existing = ss.getSheetByName(sheetName);
   if (existing) ss.deleteSheet(existing);
@@ -787,7 +826,6 @@ function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, pe
 
   const now = new Date();
   const tz = Session.getScriptTimeZone();
-  const dueDate = getDueDate();
   const invoiceNumber = Utilities.formatDate(now, tz, "yyyyMMdd") + String(Math.floor(Math.random() * 100) + 1);
 
   invoiceSheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(clientName);
@@ -888,7 +926,6 @@ function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, in
   }
 
   const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
-  const today = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy");
 
   const newRows = invoiceRecords.map(record => [
     record.client,
@@ -897,7 +934,7 @@ function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, in
     record.total,
     Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy"),
     invoiceStatus,
-    isPaid ? today : "",
+    isPaid ? Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy") : "",
   ]);
 
   const lastRow = Math.max(reconSheet.getLastRow(), 1);
