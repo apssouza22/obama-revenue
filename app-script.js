@@ -376,11 +376,20 @@ function handleMobileSheetEdit(e) {
     return;
   }
 
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(100)) {
+    mobileNotify(sheet, "Invoice generation already in progress.", true);
+    e.range.setValue(false);
+    SpreadsheetApp.flush();
+    return;
+  }
+
   try {
     generateInvoicesFromMobileSheet(sheet);
   } catch (err) {
     mobileNotify(sheet, err.message || String(err), true);
   } finally {
+    lock.releaseLock();
     e.range.setValue(false);
     SpreadsheetApp.flush();
   }
@@ -794,22 +803,32 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
   for (const clientName of clientNames) {
     const clientData = invoiceData[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    const { sheet: invoiceSheet, invoiceNumber, dueDate: invoiceDueDate } = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate, invoiceStatus);
-    SpreadsheetApp.flush();
+    let invoiceSheet = null;
 
-    const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
-    generatedFiles.push(file);
-    clientInvoiceFiles[clientName] = file;
-    clientInvoiceNumbers[clientName] = invoiceNumber;
+    try {
+      const created = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate, invoiceStatus);
+      invoiceSheet = created.sheet;
+      const invoiceNumber = created.invoiceNumber;
+      const invoiceDueDate = created.dueDate;
+      SpreadsheetApp.flush();
 
-    invoiceRecords.push({
-      client: clientName,
-      invoiceNumber: invoiceNumber,
-      total: clientData.total,
-      dueDate: invoiceDueDate,
-    });
+      const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
+      generatedFiles.push(file);
+      clientInvoiceFiles[clientName] = file;
+      clientInvoiceNumbers[clientName] = invoiceNumber;
 
-    activeSpreadsheet.deleteSheet(invoiceSheet);
+      invoiceRecords.push({
+        client: clientName,
+        invoiceNumber: invoiceNumber,
+        total: clientData.total,
+        dueDate: invoiceDueDate,
+      });
+    } finally {
+      if (invoiceSheet) {
+        activeSpreadsheet.deleteSheet(invoiceSheet);
+        SpreadsheetApp.flush();
+      }
+    }
   }
 
   updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr, invoiceStatus);
@@ -848,12 +867,23 @@ function formatInvoiceDueDateLabel(invoiceStatus, dueDate) {
  * Creates a new invoice sheet by copying the template, replacing placeholders with client data, and populating line items.
  * It generates a unique invoice number based on the current date and a random suffix.
  */
+function deleteSheetsByNameCaseInsensitive(ss, sheetName) {
+  const targetName = sheetName.toLowerCase();
+  ss.getSheets()
+  .filter(sheet => sheet.getName().toLowerCase() === targetName)
+  .forEach(sheet => ss.deleteSheet(sheet));
+}
+
 function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period, dueDate, invoiceStatus) {
   const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
-  const existing = ss.getSheetByName(sheetName);
-  if (existing) ss.deleteSheet(existing);
+  deleteSheetsByNameCaseInsensitive(ss, sheetName);
+  SpreadsheetApp.flush();
 
   const invoiceSheet = templateSheet.copyTo(ss);
+  invoiceSheet.setName(`__invoice_${Utilities.getUuid().slice(0, 8)}`);
+  SpreadsheetApp.flush();
+  deleteSheetsByNameCaseInsensitive(ss, sheetName);
+  SpreadsheetApp.flush();
   invoiceSheet.setName(sheetName);
 
   const now = new Date();
