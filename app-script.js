@@ -23,6 +23,13 @@ const MOBILE_COL = {
   CLIENT_OPTIONS: 4,
 };
 
+const INVOICE_DEBUG_PREFIX = "[ObamaFinance:Invoice]";
+
+function logInvoiceDebug(step, details) {
+  const payload = details === undefined ? "" : " " + JSON.stringify(details);
+  Logger.log(INVOICE_DEBUG_PREFIX + " " + step + payload);
+}
+
 function onOpen() {
 
   SpreadsheetApp.getUi()
@@ -307,8 +314,16 @@ function generateInvoicesFromMobileSheet(sheet) {
   mobileGenerationStarted(sheet);
 
   const selectedClient = client === "All Clients" ? "all" : client;
+  logInvoiceDebug("mobile.generate.start", {
+    client: selectedClient,
+    from: fromStr,
+    to: toStr,
+    status,
+    paymentDate: paymentDateStr,
+  });
   const feedback = createMobileFeedback(sheet);
   generateInvoiceAndReport(selectedClient, fromStr, toStr, status, feedback, paymentDateStr);
+  logInvoiceDebug("mobile.generate.finish", { client: selectedClient });
 }
 
 function runMobileInvoiceGeneration() {
@@ -376,17 +391,27 @@ function handleMobileSheetEdit(e) {
     return;
   }
 
+  logInvoiceDebug("mobile.trigger", {
+    sheet: sheet.getName(),
+    row: e.range.getRow(),
+    column: e.range.getColumn(),
+    value: e.value,
+  });
+
   const lock = LockService.getDocumentLock();
   if (!lock.tryLock(100)) {
+    logInvoiceDebug("mobile.lock.failed");
     mobileNotify(sheet, "Invoice generation already in progress.", true);
     e.range.setValue(false);
     SpreadsheetApp.flush();
     return;
   }
 
+  logInvoiceDebug("mobile.lock.acquired");
   try {
     generateInvoicesFromMobileSheet(sheet);
   } catch (err) {
+    logInvoiceDebug("mobile.error", { message: err.message || String(err), stack: err.stack || "" });
     mobileNotify(sheet, err.message || String(err), true);
   } finally {
     lock.releaseLock();
@@ -516,7 +541,7 @@ const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
-const SCRIPT_INSTALL_VERSION = "2026.05.05-84a231c";
+const SCRIPT_INSTALL_VERSION = "2026.09.24-invoice-debug";
 
 const COL = {
   CLIENT: 0,
@@ -566,6 +591,7 @@ function checkExistingInvoices(grouped, fromDate, toDate, feedback) {
   if (duplicates.length === 0) return false;
 
   const uniqueClients = [...new Set(duplicates)];
+  logInvoiceDebug("duplicateCheck.blocked", { period: periodStr, clients: uniqueClients });
   userAlert(
       feedback,
       "Invoices already exist for the following clients in period " + periodStr + ":\n\n" +
@@ -579,11 +605,21 @@ function checkExistingInvoices(grouped, fromDate, toDate, feedback) {
  * It groups rows, updates the status to "Sent", and triggers invoice PDF generation.
  */
 function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus, feedback, paymentDateStr) {
+  logInvoiceDebug("pipeline.start", {
+    selectedClient,
+    fromDateStr,
+    toDateStr,
+    invoiceStatus,
+    paymentDateStr,
+    hasFeedback: Boolean(feedback),
+  });
+
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
   if (!source) {
+    logInvoiceDebug("pipeline.exit", { reason: "source_sheet_missing", sheet: SOURCE_SHEET_NAME });
     userAlert(feedback, `Sheet "${SOURCE_SHEET_NAME}" not found.`);
     return;
   }
@@ -603,29 +639,48 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
     return execDate >= fromDate && execDate <= toDate;
   });
 
+  logInvoiceDebug("pipeline.rows", {
+    totalRows: rows.length,
+    executedRows: executedRows.length,
+    clients: [...new Set(executedRows.map(r => String(r[COL.CLIENT]).trim()))],
+  });
+
   if (executedRows.length === 0) {
     const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
     const clientMsg = filterAllClients ? "" : ` for client "${selectedClient}"`;
+    logInvoiceDebug("pipeline.exit", { reason: "no_executed_rows", selectedClient, fromDateStr, toDateStr });
     userAlert(feedback, `No executed records found${clientMsg}${periodMsg}.`);
     return;
   }
 
   const groupedByClient = groupByClient(executedRows);
   if (checkExistingInvoices(groupedByClient, fromDate, toDate, feedback)) {
+    logInvoiceDebug("pipeline.exit", { reason: "duplicate_invoices", clients: Object.keys(groupedByClient) });
     return;
   }
   const clientInvoiceData = getClientInvoiceData(groupedByClient);
   const periodStr = formatPeriod(fromDate, toDate);
   const saveResult = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus, feedback, paymentDateStr);
   if (!saveResult) {
+    logInvoiceDebug("pipeline.exit", { reason: "save_failed" });
     return;
   }
 
   const {rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers} = saveResult;
-  updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
+  logInvoiceDebug("pipeline.saved", {
+    folderUrl: rootFolder.getUrl(),
+    generatedFileCount: generatedFiles.length,
+    generatedFiles: generatedFiles.map(f => ({ name: f.getName(), id: f.getId(), url: f.getUrl(), size: f.getSize() })),
+    invoiceNumbers: clientInvoiceNumbers,
+  });
+
+  const sentCount = updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
+  logInvoiceDebug("pipeline.statusUpdated", { sentCount });
+
   const clientEmailMap = buildClientEmailMap();
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, periodStr, clientEmailMap);
   const whatsappLinks = buildWhatsAppLinksForClients(clientInvoiceFiles, periodStr, clientEmailMap);
+  logInvoiceDebug("pipeline.complete", { draftCount: drafts.length, whatsappCount: whatsappLinks.length });
   showInvoiceResults(rootFolder, generatedFiles, drafts, whatsappLinks, feedback);
 }
 
@@ -677,6 +732,7 @@ function getClientInvoiceData(groupedByClient) {
  */
 function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate) {
   const filterAllClients = selectedClient === "all";
+  let sentCount = 0;
 
   for (let i = 1; i < data.length; i++) {
     const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
@@ -686,8 +742,11 @@ function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDat
 
     if (statusMatch && clientMatch && dateMatch) {
       source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
+      sentCount += 1;
     }
   }
+
+  return sentCount;
 }
 
 function thursdayOfWeekContaining(date) {
@@ -800,16 +859,36 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
 
   const dueDate = resolveInvoiceDueDate(invoiceStatus, paymentDateStr);
 
+  logInvoiceDebug("save.start", {
+    clientCount: clientNames.length,
+    clients: clientNames,
+    period: periodStr,
+    rootFolderUrl: rootFolder.getUrl(),
+  });
+
   for (const clientName of clientNames) {
     const clientData = invoiceData[clientName];
     const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
     let invoiceSheet = null;
+
+    logInvoiceDebug("save.client.start", {
+      client: clientName,
+      itemCount: clientData.items.length,
+      total: clientData.total,
+      clientFolderUrl: clientFolder.getUrl(),
+    });
 
     try {
       const created = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate, invoiceStatus);
       invoiceSheet = created.sheet;
       const invoiceNumber = created.invoiceNumber;
       const invoiceDueDate = created.dueDate;
+      logInvoiceDebug("save.client.templateReady", {
+        client: clientName,
+        invoiceNumber,
+        sheetName: invoiceSheet.getName(),
+        sheetId: invoiceSheet.getSheetId(),
+      });
       SpreadsheetApp.flush();
 
       const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
@@ -823,15 +902,37 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
         total: clientData.total,
         dueDate: invoiceDueDate,
       });
+
+      logInvoiceDebug("save.client.pdfSaved", {
+        client: clientName,
+        invoiceNumber,
+        fileName: file.getName(),
+        fileId: file.getId(),
+        fileUrl: file.getUrl(),
+        fileSize: file.getSize(),
+      });
+    } catch (err) {
+      logInvoiceDebug("save.client.error", {
+        client: clientName,
+        message: err.message || String(err),
+        stack: err.stack || "",
+      });
+      throw err;
     } finally {
       if (invoiceSheet) {
+        const tempSheetName = invoiceSheet.getName();
         activeSpreadsheet.deleteSheet(invoiceSheet);
         SpreadsheetApp.flush();
+        logInvoiceDebug("save.client.tempSheetDeleted", { client: clientName, sheetName: tempSheetName });
       }
     }
   }
 
   updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr, invoiceStatus);
+  logInvoiceDebug("save.reconciliationUpdated", {
+    recordCount: invoiceRecords.length,
+    records: invoiceRecords.map(r => ({ client: r.client, invoiceNumber: r.invoiceNumber, total: r.total })),
+  });
   return { rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers };
 }
 
@@ -937,7 +1038,15 @@ function findTableBoundaries(sheet) {
  */
 function populateInvoiceLineItems(sheet, clientData) {
   const { headerRow, totalDueRow, colMap } = findTableBoundaries(sheet);
-  if (headerRow === -1 || totalDueRow === -1) return;
+  if (headerRow === -1 || totalDueRow === -1) {
+    logInvoiceDebug("template.lineItemsSkipped", {
+      sheetName: sheet.getName(),
+      headerRow,
+      totalDueRow,
+      itemCount: clientData.items.length,
+    });
+    return;
+  }
 
   const itemStartRow = headerRow + 1;
   const availableRows = totalDueRow - itemStartRow;
@@ -1009,17 +1118,49 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, f
       "&size=A4&portrait=true&fitw=true&gridlines=false" +
       "&printtitle=false&sheetnames=false&pagenum=UNDEFINED&fzr=false";
 
+  logInvoiceDebug("pdf.export.start", {
+    client: clientName,
+    sheetName: sheet.getName(),
+    sheetId: sheet.getSheetId(),
+    folderName: folder.getName(),
+    folderUrl: folder.getUrl(),
+    fileSuffix,
+  });
+
   const response = UrlFetchApp.fetch(url, {
     headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() },
     muteHttpExceptions: true,
   });
+
+  const statusCode = response.getResponseCode();
+  const blob = response.getBlob();
+  const blobBytes = blob.getBytes().length;
+  const contentType = blob.getContentType();
+
+  logInvoiceDebug("pdf.export.response", {
+    client: clientName,
+    statusCode,
+    contentType,
+    blobBytes,
+  });
+
+  if (statusCode !== 200) {
+    const preview = blob.getDataAsString().slice(0, 200);
+    logInvoiceDebug("pdf.export.failed", { client: clientName, statusCode, preview });
+    throw new Error("PDF export failed for " + clientName + " (HTTP " + statusCode + ").");
+  }
+
+  if (blobBytes < 500) {
+    logInvoiceDebug("pdf.export.tooSmall", { client: clientName, blobBytes });
+    throw new Error("PDF export for " + clientName + " returned an empty file (" + blobBytes + " bytes).");
+  }
 
   const prefix = filePrefix || "Invoice";
   const sanitizedClient = sanitizeSheetName(clientName);
   const fileName = replaceExisting
       ? prefix + "_" + sanitizedClient + ".pdf"
       : prefix + "_" + sanitizedClient + "_" + fileSuffix + ".pdf";
-  const blob = response.getBlob().setName(fileName);
+  blob.setName(fileName);
 
   if (replaceExisting) {
     const existing = folder.getFilesByName(fileName);
@@ -1028,7 +1169,15 @@ function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, f
     }
   }
 
-  return folder.createFile(blob);
+  const file = folder.createFile(blob);
+  logInvoiceDebug("pdf.export.saved", {
+    client: clientName,
+    fileName: file.getName(),
+    fileId: file.getId(),
+    fileUrl: file.getUrl(),
+    fileSize: file.getSize(),
+  });
+  return file;
 }
 
 function getOrCreateInvoiceFolder(ss) {
