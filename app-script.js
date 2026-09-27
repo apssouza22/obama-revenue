@@ -38,7 +38,7 @@ function onOpen() {
   .addSeparator()
   .addItem('Statement - Generate', 'generateInvoiceReport')
   .addSeparator()
-  .addItem('Worksheet - Refresh weekly totals', 'refreshWeeklyTotalsSheet')
+  .addItem('Worksheet - Refresh report', 'refreshWeeklyTotalsSheet')
   .addSeparator()
   .addItem('Reconcile - Update Statements', 'updateBankStatements')
   .addSeparator()
@@ -536,7 +536,7 @@ function generateInvoicesPrompt() {
 }
 
 const SOURCE_SHEET_NAME = "worksheet";
-const WEEKLY_TOTALS_SHEET_NAME = "weekly-totals";
+const TOTAL_REPORT_SHEET_NAME = "report";
 const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
@@ -677,6 +677,8 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
   const sentCount = updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   logInvoiceDebug("pipeline.statusUpdated", { sentCount });
 
+  refreshWeeklyTotalsSheet();
+
   const clientEmailMap = buildClientEmailMap();
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, periodStr, clientEmailMap);
   const whatsappLinks = buildWhatsAppLinksForClients(clientInvoiceFiles, periodStr, clientEmailMap);
@@ -766,6 +768,19 @@ function isoWeekYearNumberAndBounds(date) {
   return { isoYear, week, monday, sunday };
 }
 
+function writeReportInvoiceTotalsSummary(sheet) {
+  const recon = RECONCILIATION_SHEET_NAME;
+  const statusRange = "'" + recon + "'!F2:F";
+  const totalRange = "'" + recon + "'!D2:D";
+
+  sheet.getRange("E1").setValue("Total pending").setFontWeight("bold");
+  sheet.getRange("G1").setValue("Total paid").setFontWeight("bold");
+  sheet.getRange("F1").setFormula("=SUMIF(" + statusRange + ', "Pending", ' + totalRange + ")");
+  sheet.getRange("H1").setFormula("=SUMIF(" + statusRange + ', "Paid", ' + totalRange + ")");
+  sheet.getRange("F1").setNumberFormat("$#,##0.00");
+  sheet.getRange("H1").setNumberFormat("$#,##0.00");
+}
+
 function refreshWeeklyTotalsSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = ss.getSheetByName(SOURCE_SHEET_NAME);
@@ -801,9 +816,9 @@ function refreshWeeklyTotalsSheet() {
   .map(k => byKey[k])
   .sort((a, b) => a.sortKey - b.sortKey);
 
-  let dest = ss.getSheetByName(WEEKLY_TOTALS_SHEET_NAME);
+  let dest = ss.getSheetByName(TOTAL_REPORT_SHEET_NAME);
   if (!dest) {
-    dest = ss.insertSheet(WEEKLY_TOTALS_SHEET_NAME);
+    dest = ss.insertSheet(TOTAL_REPORT_SHEET_NAME);
   } else {
     dest.clearContents();
   }
@@ -818,7 +833,9 @@ function refreshWeeklyTotalsSheet() {
     dest.getRange(2, 3, body.length, 1).setNumberFormat("$#,##0.00");
   }
 
+  writeReportInvoiceTotalsSummary(dest);
   dest.autoResizeColumns(1, headers.length);
+  dest.autoResizeColumns(5, 4);
 }
 
 
