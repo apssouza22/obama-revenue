@@ -301,14 +301,11 @@ function generateInvoicesFromMobileSheet(sheet) {
     return;
   }
 
-  let paymentDateStr = null;
-  if (isMobileInvoicePaid(status)) {
-    const paymentDate = sheet.getRange(MOBILE_ROW.PAYMENT_DATE, MOBILE_COL.VALUE).getValue();
-    paymentDateStr = formatDateForApi(paymentDate);
-    if (!paymentDateStr) {
-      mobileNotify(sheet, "Select a valid payment date.", true);
-      return;
-    }
+  const paymentDate = sheet.getRange(MOBILE_ROW.PAYMENT_DATE, MOBILE_COL.VALUE).getValue();
+  const paymentDateStr = formatDateForApi(paymentDate);
+  if (!paymentDateStr) {
+    mobileNotify(sheet, "Select a valid payment date.", true);
+    return;
   }
 
   mobileGenerationStarted(sheet);
@@ -466,15 +463,13 @@ function generateInvoicesPrompt() {
     <input type="date" id="toDate" />
 
     <label for="status">Status</label>
-    <select id="status" onchange="togglePaymentDate()">
+    <select id="status">
       <option value="Pending" selected>Pending</option>
       <option value="Paid">Paid</option>
     </select>
 
-    <div id="paymentDateGroup" style="display: none;">
-      <label for="paymentDate">Payment Date</label>
-      <input type="date" id="paymentDate" />
-    </div>
+    <label for="paymentDate">Payment Date / Due date</label>
+    <input type="date" id="paymentDate" />
 
     <div id="error"></div>
 
@@ -484,14 +479,7 @@ function generateInvoicesPrompt() {
     </div>
 
     <script>
-      function togglePaymentDate() {
-        var isPaid = document.getElementById('status').value === 'Paid';
-        var group = document.getElementById('paymentDateGroup');
-        group.style.display = isPaid ? 'block' : 'none';
-        if (isPaid && !document.getElementById('paymentDate').value) {
-          document.getElementById('paymentDate').value = new Date().toISOString().split('T')[0];
-        }
-      }
+      document.getElementById('paymentDate').value = new Date().toISOString().split('T')[0];
 
       function submitForm() {
         var client = document.getElementById('client').value;
@@ -510,7 +498,7 @@ function generateInvoicesPrompt() {
           el.style.display = 'block';
           return;
         }
-        if (status === 'Paid' && !paymentDate) {
+        if (!paymentDate) {
           el.textContent = 'Please select a payment date.';
           el.style.display = 'block';
           return;
@@ -525,7 +513,7 @@ function generateInvoicesPrompt() {
             btn.textContent = 'Generate';
             btn.disabled = false;
           })
-          .generateInvoiceAndReport(client, from, to, status, null, paymentDate || null);
+          .generateInvoiceAndReport(client, from, to, status, null, paymentDate);
       }
     </script>
   `)
@@ -953,17 +941,7 @@ function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback
   return { rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers };
 }
 
-function getDueDate() {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
-}
-
 function resolveInvoiceDueDate(invoiceStatus, paymentDateStr) {
-  const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
-  if (!isPaid) {
-    return getDueDate();
-  }
-
   if (paymentDateStr) {
     const parsed = parseSheetDate(paymentDateStr) || new Date(paymentDateStr + "T00:00:00");
     if (!isNaN(parsed.getTime())) {
