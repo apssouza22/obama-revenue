@@ -225,7 +225,7 @@ function ensureMobileControlSheet() {
     [MOBILE_ROW.FROM_DATE, "From Date"],
     [MOBILE_ROW.TO_DATE, "To Date"],
     [MOBILE_ROW.STATUS, "Status"],
-    [MOBILE_ROW.PAYMENT_DATE, "Payment Date"],
+    [MOBILE_ROW.PAYMENT_DATE, "Payment/Due Date"],
     [MOBILE_ROW.GENERATE_TRIGGER, "Generate Invoice"],
     [MOBILE_ROW.MESSAGE, "Result"],
   ];
@@ -372,19 +372,23 @@ function installMobileEditTrigger() {
 
 function handleMobileSheetEdit(e) {
   if (!e || !e.range) {
+    logInvoiceDebug("mobile.trigger.noEvent");
     return;
   }
 
   const sheet = e.range.getSheet();
-  if (sheet.getName() !== MOBILE_SHEET_NAME) {
+  if (sheet.getName().toLowerCase() !== MOBILE_SHEET_NAME.toLowerCase()) {
+    logInvoiceDebug("mobile.trigger.wrongSheet", { sheet: sheet.getName() });
     return;
   }
 
   if (e.range.getRow() !== MOBILE_ROW.GENERATE_TRIGGER || e.range.getColumn() !== MOBILE_COL.VALUE) {
+    mobileNotify(sheet, "Invalid trigger cell.", false);
     return;
   }
 
   if (!isMobileCheckboxChecked(e)) {
+    mobileNotify(sheet, "Invoice generation cancelled.", false);
     return;
   }
 
@@ -1629,14 +1633,14 @@ function buildReportSheet(activeSpreadsheet, clientName, invoices) {
     const dataRange = sheet.getRange(dataStartRow, 1, tableRows.length, totalCols);
     dataRange.setValues(tableRows);
     dataRange.setHorizontalAlignment("center");
-    sheet.getRange(dataStartRow, 2, tableRows.length, 1).setNumberFormat("$#,##0.00");
+    sheet.getRange(dataStartRow, 2, tableRows.length, 1).setNumberFormat("€#,##0.00");
   }
 
   const footerRow = dataStartRow + tableRows.length + 1;
   sheet.getRange(footerRow, 1).setValue("Outstanding Amount:");
   sheet.getRange(footerRow, 2).setValue(outstandingTotal);
   sheet.getRange(footerRow, 1, 1, 2).setFontWeight("bold");
-  sheet.getRange(footerRow, 2).setNumberFormat("$#,##0.00");
+  sheet.getRange(footerRow, 2).setNumberFormat("€#,##0.00");
   sheet.getRange(footerRow, 1, 1, totalCols).setBackground("#f3f3f3").setHorizontalAlignment("center");
 
   sheet.getDataRange().setFontSize(12);
