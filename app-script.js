@@ -30,6 +30,17 @@ function logInvoiceDebug(step, details) {
   Logger.log(INVOICE_DEBUG_PREFIX + " " + step + payload);
 }
 
+function getSheetByNameCaseInsensitive(ss, sheetName) {
+  const targetName = String(sheetName).toLowerCase();
+  const sheets = ss.getSheets();
+  for (let i = 0; i < sheets.length; i++) {
+    if (sheets[i].getName().toLowerCase() === targetName) {
+      return sheets[i];
+    }
+  }
+  return null;
+}
+
 function onOpen() {
 
   SpreadsheetApp.getUi()
@@ -159,7 +170,7 @@ function isMobileInvoicePaid(status) {
 
 function getClientsSilent() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(CLIENTS_SHEET_NAME);
+  const sheet = getSheetByNameCaseInsensitive(ss, CLIENTS_SHEET_NAME);
   if (!sheet) {
     return [];
   }
@@ -201,7 +212,7 @@ function applyMobileClientValidation(sheet) {
 
 function ensureMobileControlSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = ss.getSheetByName(MOBILE_SHEET_NAME);
+  let sheet = getSheetByNameCaseInsensitive(ss, MOBILE_SHEET_NAME);
 
   if (!sheet) {
     sheet = ss.insertSheet(MOBILE_SHEET_NAME);
@@ -324,7 +335,7 @@ function generateInvoicesFromMobileSheet(sheet) {
 }
 
 function runMobileInvoiceGeneration() {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MOBILE_SHEET_NAME);
+  const sheet = getSheetByNameCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), MOBILE_SHEET_NAME);
   if (!sheet) {
     SpreadsheetApp.getUi().alert(`Sheet "${MOBILE_SHEET_NAME}" not found.`);
     return;
@@ -563,7 +574,7 @@ function formatPeriod(fromDate, toDate) {
  */
 function checkExistingInvoices(grouped, fromDate, toDate, feedback) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
+  const reconSheet = getSheetByNameCaseInsensitive(ss, RECONCILIATION_SHEET_NAME);
   if (!reconSheet) return false;
 
   const data = reconSheet.getDataRange().getValues();
@@ -609,7 +620,7 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
   const fromDate = new Date(fromDateStr + "T00:00:00");
   const toDate = new Date(toDateStr + "T23:59:59");
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const source = ss.getSheetByName(SOURCE_SHEET_NAME);
+  const source = getSheetByNameCaseInsensitive(ss, SOURCE_SHEET_NAME);
   if (!source) {
     logInvoiceDebug("pipeline.exit", { reason: "source_sheet_missing", sheet: SOURCE_SHEET_NAME });
     userAlert(feedback, `Sheet "${SOURCE_SHEET_NAME}" not found.`);
@@ -775,7 +786,7 @@ function writeReportInvoiceTotalsSummary(sheet) {
 
 function refreshWeeklyTotalsSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const source = ss.getSheetByName(SOURCE_SHEET_NAME);
+  const source = getSheetByNameCaseInsensitive(ss, SOURCE_SHEET_NAME);
   if (!source) {
     SpreadsheetApp.getUi().alert(`Sheet "${SOURCE_SHEET_NAME}" not found.`);
     return;
@@ -808,7 +819,7 @@ function refreshWeeklyTotalsSheet() {
   .map(k => byKey[k])
   .sort((a, b) => a.sortKey - b.sortKey);
 
-  let dest = ss.getSheetByName(TOTAL_REPORT_SHEET_NAME);
+  let dest = getSheetByNameCaseInsensitive(ss, TOTAL_REPORT_SHEET_NAME);
   if (!dest) {
     dest = ss.insertSheet(TOTAL_REPORT_SHEET_NAME);
   } else {
@@ -846,7 +857,7 @@ const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
  */
 function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback, paymentDateStr) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const templateSheet = activeSpreadsheet.getSheetByName(TEMPLATE_SHEET_NAME);
+  const templateSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, TEMPLATE_SHEET_NAME);
 
   if (!templateSheet) {
     userAlert(feedback, `Sheet "${TEMPLATE_SHEET_NAME}" not found.`);
@@ -1085,7 +1096,7 @@ function updateInvoiceTotalDue(sheet, colMap, totalValue) {
 }
 
 function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, invoiceStatus) {
-  let reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
+  let reconSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, RECONCILIATION_SHEET_NAME);
   const tz = Session.getScriptTimeZone();
 
   if (!reconSheet) {
@@ -1289,7 +1300,7 @@ const COLOR_PARTIAL_MATCH = "#ffe599";
 
 function getClients() {
   const clients = getClientsSilent();
-  if (clients.length === 0 && !SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CLIENTS_SHEET_NAME)) {
+  if (clients.length === 0 && !getSheetByNameCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), CLIENTS_SHEET_NAME)) {
     SpreadsheetApp.getUi().alert(`Sheet "${CLIENTS_SHEET_NAME}" not found.`);
   }
   return clients;
@@ -1297,7 +1308,7 @@ function getClients() {
 
 function getPendingInvoices() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
+  const sheet = getSheetByNameCaseInsensitive(ss, RECONCILIATION_SHEET_NAME);
 
   if (!sheet) {
     SpreadsheetApp.getUi().alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
@@ -1383,7 +1394,7 @@ function updateBankStatements() {
   });
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const bankSheet = ss.getSheetByName(BANK_STATEMENT_SHEET_NAME);
+  const bankSheet = getSheetByNameCaseInsensitive(ss, BANK_STATEMENT_SHEET_NAME);
 
   if (!bankSheet) {
     SpreadsheetApp.getUi().alert(`Sheet "${BANK_STATEMENT_SHEET_NAME}" not found.`);
@@ -1399,7 +1410,7 @@ function updateBankStatements() {
 
 function updatePaidInvoices() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const bankSheet = ss.getSheetByName(BANK_STATEMENT_SHEET_NAME);
+  const bankSheet = getSheetByNameCaseInsensitive(ss, BANK_STATEMENT_SHEET_NAME);
 
   if (!bankSheet) {
     SpreadsheetApp.getUi().alert(`Sheet "${BANK_STATEMENT_SHEET_NAME}" not found.`);
@@ -1421,7 +1432,7 @@ function updatePaidInvoices() {
 
   if (paidInvoiceNumbers.size === 0) return;
 
-  const reconSheet = ss.getSheetByName(RECONCILIATION_SHEET_NAME);
+  const reconSheet = getSheetByNameCaseInsensitive(ss, RECONCILIATION_SHEET_NAME);
 
   if (!reconSheet) {
     SpreadsheetApp.getUi().alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
@@ -1558,7 +1569,7 @@ function processInvoiceReport(selectedClient) {
 
 function getClientInvoices(activeSpreadsheet, clientName) {
   const ui = SpreadsheetApp.getUi();
-  const reconSheet = activeSpreadsheet.getSheetByName(RECONCILIATION_SHEET_NAME);
+  const reconSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, RECONCILIATION_SHEET_NAME);
 
   if (!reconSheet) {
     ui.alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
@@ -1594,7 +1605,7 @@ function getClientInvoices(activeSpreadsheet, clientName) {
 }
 
 function buildReportSheet(activeSpreadsheet, clientName, invoices) {
-  let sheet = activeSpreadsheet.getSheetByName(REPORT_SHEET_NAME);
+  let sheet = getSheetByNameCaseInsensitive(activeSpreadsheet, REPORT_SHEET_NAME);
   if (sheet) activeSpreadsheet.deleteSheet(sheet);
   sheet = activeSpreadsheet.insertSheet(REPORT_SHEET_NAME);
 
