@@ -25,6 +25,24 @@ const MOBILE_COL = {
 
 const INVOICE_DEBUG_PREFIX = "[ObamaFinance:Invoice]";
 
+const MOBILE_TRIGGER_OWNER_KEY = "MOBILE_TRIGGER_OWNER";
+
+function getMobileTriggerOwner() {
+  return PropertiesService.getScriptProperties().getProperty(MOBILE_TRIGGER_OWNER_KEY) || "";
+}
+
+function setMobileTriggerOwner(email) {
+  PropertiesService.getScriptProperties().setProperty(MOBILE_TRIGGER_OWNER_KEY, email);
+}
+
+function getExecutingUserEmail() {
+  return Session.getEffectiveUser().getEmail() || "";
+}
+
+function isSameEmail(a, b) {
+  return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+}
+
 function logInvoiceDebug(step, details) {
   const payload = details === undefined ? "" : " " + JSON.stringify(details);
   Logger.log(INVOICE_DEBUG_PREFIX + " " + step + payload);
@@ -348,11 +366,35 @@ function runMobileInvoiceGeneration() {
   }
 }
 
+function confirmMobileTriggerOwnership(currentUser) {
+  const owner = getMobileTriggerOwner();
+  if (!owner || isSameEmail(owner, currentUser)) {
+    return true;
+  }
+
+  const ui = SpreadsheetApp.getUi();
+  const answer = ui.alert(
+      "Mobile trigger owner",
+      "The mobile trigger currently runs as " + owner + ".\n\n"
+      + "Drafts and invoices from the phone are saved in that account.\n\n"
+      + "Make it run as you (" + currentUser + ") instead?",
+      ui.ButtonSet.YES_NO
+  );
+  return answer === ui.Button.YES;
+}
+
 function setupMobileTrigger() {
+  const currentUser = getExecutingUserEmail();
+  if (!confirmMobileTriggerOwnership(currentUser)) {
+    return;
+  }
+
+  setMobileTriggerOwner(currentUser);
   ensureMobileControlSheet();
   const triggerInstalled = installMobileEditTrigger();
   const message = triggerInstalled
-      ? "The Mobile sheet is ready. You can now use the Generate Invoice checkbox on your phone."
+      ? "The Mobile sheet is ready. You can now use the Generate Invoice checkbox on your phone.\n\n"
+        + "Drafts and invoices from the phone will be saved in " + currentUser + "."
       : "Mobile sheet updated, but the edit trigger could not be installed. Use Mobile - Generate Invoice from the menu, or run setup again.";
   SpreadsheetApp.getUi().alert("Mobile setup complete", message, SpreadsheetApp.getUi().ButtonSet.OK);
 }
@@ -390,6 +432,19 @@ function handleMobileSheetEdit(e) {
   const sheet = e.range.getSheet();
   if (sheet.getName().toLowerCase() !== MOBILE_SHEET_NAME.toLowerCase()) {
     logInvoiceDebug("mobile.trigger.wrongSheet", { sheet: sheet.getName() });
+    return;
+  }
+
+  const owner = getMobileTriggerOwner();
+  if (!owner) {
+    logInvoiceDebug("mobile.trigger.noOwner");
+    mobileNotify(sheet, "Run Obama Finance → Mobile - Setup again on desktop.", true);
+    return;
+  }
+
+  const executingUser = getExecutingUserEmail();
+  if (!isSameEmail(owner, executingUser)) {
+    logInvoiceDebug("mobile.trigger.notOwner", { owner, executingUser });
     return;
   }
 
@@ -544,7 +599,7 @@ const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
-const SCRIPT_INSTALL_VERSION = "2026.09.24-invoice-debug";
+const SCRIPT_INSTALL_VERSION = "2026.11.09-mobile-trigger-owner";
 
 const COL = {
   CLIENT: 0,
