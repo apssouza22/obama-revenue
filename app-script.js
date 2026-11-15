@@ -103,7 +103,7 @@ const MOBILE_WEB_APP_TITLE = "Obama Finance";
 const LEGACY_MOBILE_TRIGGER_HANDLER = "handleMobileSheetEdit";
 
 function doGet() {
-  return HtmlService.createHtmlOutput(buildMobileWebAppHtml())
+  return HtmlService.createHtmlOutput(buildInvoiceFormHtml({ inDialog: false }))
   .setTitle(MOBILE_WEB_APP_TITLE)
   .addMetaTag("viewport", "width=device-width, initial-scale=1");
 }
@@ -115,54 +115,6 @@ function escapeHtml(text) {
   .replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;")
   .replace(/'/g, "&#39;");
-}
-
-function buildMobileClientOptions() {
-  return getClientsSilent()
-  .map(c => c.clientName)
-  .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
-  .map(name => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>')
-  .join("");
-}
-
-function createWebAppFeedback(result) {
-  return {
-    alert: (message) => {
-      result.error = String(message);
-    },
-    showInvoiceResults: (folder, files, drafts, whatsappLinks) => {
-      result.folderUrl = folder.getUrl();
-      result.files = files.map(file => ({ name: file.getName(), url: file.getUrl() }));
-      result.drafts = drafts || [];
-      result.whatsappLinks = (whatsappLinks || []).map(link => ({ name: link.name, url: link.url }));
-    },
-  };
-}
-
-function generateInvoicesFromWebApp(client, fromDate, toDate, status, paymentDate) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(100)) {
-    logInvoiceDebug("webApp.lock.failed");
-    return { error: "Invoice generation already in progress." };
-  }
-
-  const result = {};
-  try {
-    logInvoiceDebug("webApp.generate.start", { client, fromDate, toDate, status, paymentDate });
-    generateInvoiceAndReport(client, fromDate, toDate, status, createWebAppFeedback(result), paymentDate);
-    logInvoiceDebug("webApp.generate.finish", { client, error: result.error || "" });
-  } catch (err) {
-    const message = err.message || String(err);
-    logInvoiceDebug("webApp.error", { message, stack: err.stack || "" });
-    return { error: message + (err.stack ? "\n\n" + err.stack : "") };
-  } finally {
-    lock.releaseLock();
-  }
-
-  if (!result.error && !result.files) {
-    result.error = "No invoices were generated.";
-  }
-  return result;
 }
 
 function removeLegacyMobileTriggers() {
@@ -196,16 +148,90 @@ function showMobileWebAppLink() {
   ui.showModalDialog(HtmlService.createHtmlOutput(html).setWidth(480).setHeight(180), "Mobile web app");
 }
 
-function buildMobileWebAppHtml() {
+/***
+ * ========================================================================================================================================
+ * End mobile web app
+ * ========================================================================================================================================
+ */
+
+/***
+ * ========================================================================================================================================
+ * Invoice form (shared by the desktop dialog and the mobile web app)
+ * ========================================================================================================================================
+ */
+const INVOICE_DIALOG_WIDTH = 360;
+const INVOICE_DIALOG_HEIGHT = 640;
+
+function buildInvoiceClientOptions() {
+  return getClientsSilent()
+  .map(c => c.clientName)
+  .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+  .map(name => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>')
+  .join("");
+}
+
+function createFormFeedback(result) {
+  return {
+    alert: (message) => {
+      result.error = String(message);
+    },
+    showInvoiceResults: (folder, files, drafts, whatsappLinks) => {
+      result.folderUrl = folder.getUrl();
+      result.files = files.map(file => ({ name: file.getName(), url: file.getUrl() }));
+      result.drafts = drafts || [];
+      result.whatsappLinks = (whatsappLinks || []).map(link => ({ name: link.name, url: link.url }));
+    },
+  };
+}
+
+function generateInvoicesFromForm(client, fromDate, toDate, status, paymentDate) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(100)) {
+    logInvoiceDebug("form.lock.failed");
+    return { error: "Invoice generation already in progress." };
+  }
+
+  const result = {};
+  try {
+    logInvoiceDebug("form.generate.start", { client, fromDate, toDate, status, paymentDate });
+    generateInvoiceAndReport(client, fromDate, toDate, status, createFormFeedback(result), paymentDate);
+    logInvoiceDebug("form.generate.finish", { client, error: result.error || "" });
+  } catch (err) {
+    const message = err.message || String(err);
+    logInvoiceDebug("form.error", { message, stack: err.stack || "" });
+    return { error: message + (err.stack ? "\n\n" + err.stack : "") };
+  } finally {
+    lock.releaseLock();
+  }
+
+  if (!result.error && !result.files) {
+    result.error = "No invoices were generated.";
+  }
+  return result;
+}
+
+function buildInvoiceFormHtml(options) {
+  const inDialog = Boolean(options && options.inDialog);
+  const heading = inDialog ? "" : `<h1>${escapeHtml(MOBILE_WEB_APP_TITLE)}</h1>`;
+  const closeButton = inDialog
+      ? '<button type="button" class="btn-secondary" onclick="google.script.host.close()">Close</button>'
+      : "";
+
   return `
     <style>
       body { font-family: Arial, sans-serif; margin: 0; padding: 16px; background: #f5f5f5; color: #222; }
+      body.dialog { padding: 4px; background: #fff; }
       h1 { font-size: 20px; margin: 0 0 16px; }
       .card { background: #fff; border-radius: 8px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.12); margin-bottom: 16px; }
+      body.dialog .card { box-shadow: none; padding: 8px; margin-bottom: 8px; }
       label { display: block; margin-bottom: 4px; font-weight: bold; font-size: 14px; }
       select, input[type="date"] { width: 100%; padding: 12px; margin-bottom: 16px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; box-sizing: border-box; background: #fff; }
-      button { width: 100%; padding: 14px; font-size: 16px; border-radius: 6px; border: none; background: #4a86c8; color: #fff; cursor: pointer; }
+      body.dialog select, body.dialog input[type="date"] { padding: 8px; margin-bottom: 12px; font-size: 14px; }
+      .actions { display: flex; gap: 8px; }
+      button { flex: 1; padding: 14px; font-size: 16px; border-radius: 6px; border: none; background: #4a86c8; color: #fff; cursor: pointer; }
+      body.dialog button { padding: 10px; font-size: 14px; }
       button:disabled { background: #9bb8dc; }
+      .btn-secondary { background: #fff; color: #222; border: 1px solid #ccc; }
       #message { font-size: 14px; margin-bottom: 12px; display: none; white-space: pre-wrap; word-break: break-word; }
       #message.error { color: #c00; display: block; }
       #message.success { color: #2e7d32; display: block; }
@@ -215,14 +241,14 @@ function buildMobileWebAppHtml() {
       #results h2 { font-size: 15px; margin: 16px 0 4px; }
     </style>
 
-    <h1>${escapeHtml(MOBILE_WEB_APP_TITLE)}</h1>
+    ${heading}
 
     <div class="card">
       <label for="client">Client</label>
       <select id="client">
         <option value="">Select Client</option>
         <option value="all">All Clients</option>
-        ${buildMobileClientOptions()}
+        ${buildInvoiceClientOptions()}
       </select>
 
       <label for="fromDate">From Date</label>
@@ -241,12 +267,19 @@ function buildMobileWebAppHtml() {
       <input type="date" id="paymentDate" />
 
       <div id="message"></div>
-      <button id="btnGenerate" onclick="submitForm()">Generate Invoice</button>
+      <div class="actions">
+        ${closeButton}
+        <button type="button" id="btnGenerate" onclick="submitForm()">Generate Invoice</button>
+      </div>
     </div>
 
     <div id="results" class="card" style="display: none;"></div>
 
     <script>
+      if (${inDialog}) {
+        document.body.className = 'dialog';
+      }
+
       function todayIso() {
         var now = new Date();
         var month = String(now.getMonth() + 1).padStart(2, '0');
@@ -351,15 +384,23 @@ function buildMobileWebAppHtml() {
             resetButton();
             showMessage(err.message || String(err), 'error');
           })
-          .generateInvoicesFromWebApp(client, from, to, status, paymentDate);
+          .generateInvoicesFromForm(client, from, to, status, paymentDate);
       }
     </script>
   `;
 }
 
+function generateInvoicesPrompt() {
+  const html = HtmlService.createHtmlOutput(buildInvoiceFormHtml({ inDialog: true }))
+  .setWidth(INVOICE_DIALOG_WIDTH)
+  .setHeight(INVOICE_DIALOG_HEIGHT);
+
+  SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
+}
+
 /***
  * ========================================================================================================================================
- * End mobile web app
+ * End invoice form
  * ========================================================================================================================================
  */
 
@@ -375,101 +416,13 @@ function buildClientOptions() {
   .join("");
 }
 
-function generateInvoicesPrompt() {
-  const clientOptions = buildClientOptions();
-  const html = HtmlService.createHtmlOutput(`
-    <style>
-      body { font-family: Arial, sans-serif; padding: 16px; }
-      label { display: block; margin-bottom: 4px; font-weight: bold; font-size: 13px; }
-      select, input[type="date"] { width: 100%; padding: 8px; margin-bottom: 16px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box; }
-      .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-      button { padding: 8px 20px; font-size: 13px; border-radius: 4px; cursor: pointer; border: 1px solid #ccc; }
-      .btn-primary { background: #4a86c8; color: #fff; border: none; }
-      .btn-primary:hover { background: #3a6fa8; }
-      #error { color: #c00; font-size: 12px; display: none; margin-bottom: 8px; }
-    </style>
-
-    <label for="client">Client</label>
-    <select id="client">
-      <option value="">Select Client</option>
-      <option value="all">All Clients</option>
-      ${clientOptions}
-    </select>
-
-    <label for="fromDate">From Date</label>
-    <input type="date" id="fromDate" />
-
-    <label for="toDate">To Date</label>
-    <input type="date" id="toDate" />
-
-    <label for="status">Status</label>
-    <select id="status">
-      <option value="Pending" selected>Pending</option>
-      <option value="Paid">Paid</option>
-    </select>
-
-    <label for="paymentDate">Payment Date / Due date</label>
-    <input type="date" id="paymentDate" />
-
-    <div id="error"></div>
-
-    <div class="actions">
-      <button onclick="google.script.host.close()">Cancel</button>
-      <button id="btnGenerate" class="btn-primary" onclick="submitForm()">Generate</button>
-    </div>
-
-    <script>
-      document.getElementById('paymentDate').value = new Date().toISOString().split('T')[0];
-
-      function submitForm() {
-        var client = document.getElementById('client').value;
-        var from = document.getElementById('fromDate').value;
-        var to = document.getElementById('toDate').value;
-        var status = document.getElementById('status').value;
-        var paymentDate = document.getElementById('paymentDate').value;
-        var el = document.getElementById('error');
-        el.style.display = 'none';
-        if (!client) {
-          alert('Please select a client.');
-          return;
-        }
-        if (!from || !to) {
-          el.textContent = 'Please select dates.';
-          el.style.display = 'block';
-          return;
-        }
-        if (!paymentDate) {
-          el.textContent = 'Please select a payment date.';
-          el.style.display = 'block';
-          return;
-        }
-        const btn = document.getElementById('btnGenerate');
-        btn.textContent = 'Generating..';
-        btn.disabled = true;
-        google.script.run
-          .withSuccessHandler(function() { google.script.host.close(); })
-          .withFailureHandler(function(e) {
-            alert(e.message);
-            btn.textContent = 'Generate';
-            btn.disabled = false;
-          })
-          .generateInvoiceAndReport(client, from, to, status, null, paymentDate);
-      }
-    </script>
-  `)
-  .setWidth(320)
-  .setHeight(420);
-
-  SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
-}
-
 const SOURCE_SHEET_NAME = "worksheet";
 const TOTAL_REPORT_SHEET_NAME = "report";
 const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
-const SCRIPT_INSTALL_VERSION = "2026.11.14-mobile-web-app-draft-fix";
+const SCRIPT_INSTALL_VERSION = "2026.11.15-unified-invoice-form";
 
 const COL = {
   CLIENT: 0,
@@ -1133,48 +1086,7 @@ function getOrCreateSubFolder(parentFolder, folderName) {
 }
 
 function showInvoiceResults(folder, files, drafts, whatsappLinks, feedback) {
-  if (feedback) {
-    feedback.showInvoiceResults(folder, files, drafts, whatsappLinks);
-    return;
-  }
-
-  let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
-  html += '<p>Invoices saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
-  html += '<ul style="list-style: none; padding: 0;">';
-
-  for (const file of files) {
-    html += '<li style="margin: 8px 0;">';
-    html += '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">';
-    html += '📄 ' + file.getName() + '</a></li>';
-  }
-
-  html += '</ul>';
-
-  if (drafts && drafts.length > 0) {
-    html += '<hr style="border: none; border-top: 1px solid #ddd; margin: 12px 0;">';
-    html += '<p style="color: #2e7d32;">✉️ Draft emails created for ' + drafts.length + ' client(s): <strong>' + drafts.join(', ') + '</strong></p>';
-    html += '<p style="font-size: 12px; color: #666;">Check your Gmail Drafts folder to review and send.</p>';
-  }
-
-  if (whatsappLinks && whatsappLinks.length > 0) {
-    html += '<hr style="border: none; border-top: 1px solid #ddd; margin: 12px 0;">';
-    html += '<p style="font-weight: bold; margin-bottom: 8px;">WhatsApp contacts</p>';
-    html += '<ul style="list-style: none; padding: 0;">';
-    for (const link of whatsappLinks) {
-      html += '<li style="margin: 8px 0;">';
-      html += '<a href="' + link.url + '" target="_blank" style="text-decoration: none;">';
-      html += '💬 ' + link.name + '</a></li>';
-    }
-    html += '</ul>';
-  }
-
-  html += '</div>';
-
-  const dialogHeight = whatsappLinks && whatsappLinks.length > 0 ? 450 : 350;
-  SpreadsheetApp.getUi().showModalDialog(
-      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(dialogHeight),
-      "Invoices Generated"
-  );
+  feedback.showInvoiceResults(folder, files, drafts, whatsappLinks);
 }
 
 function sanitizeSheetName(name) {
