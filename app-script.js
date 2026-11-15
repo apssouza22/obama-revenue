@@ -1,223 +1,1404 @@
-const INVOICE_DEBUG_PREFIX = "[ObamaFinance:Invoice]";
+/***
+ * ========================================================================================================================================
+ * Configuration
+ * ========================================================================================================================================
+ */
+const APP = Object.freeze({
+  TITLE: "Obama Finance",
+  SCRIPT_INSTALL_VERSION: "2026.11.15-oo-refactor",
+  DEBUG_PREFIX: "[ObamaFinance:Invoice]",
+  LEGACY_MOBILE_TRIGGER_HANDLER: "handleMobileSheetEdit",
+  ALL_CLIENTS: "all",
+});
 
-function logInvoiceDebug(step, details) {
-  const payload = details === undefined ? "" : " " + JSON.stringify(details);
-  Logger.log(INVOICE_DEBUG_PREFIX + " " + step + payload);
+const SHEET_NAMES = Object.freeze({
+  WORKSHEET: "worksheet",
+  WEEKLY_TOTALS: "report",
+  INVOICE_TEMPLATE: "invoice-template",
+  RECONCILIATION: "invoice-reconciliation",
+  CLIENTS: "Clients",
+  BANK_STATEMENT: "bank-statement",
+  STATEMENT_TEMP: "invoice-report-temp",
+});
+
+const DRIVE_FOLDERS = Object.freeze({
+  INVOICES: "Invoices",
+  STATEMENTS: "report",
+});
+
+const WORKSHEET_COL = Object.freeze({
+  CLIENT: 0,
+  PAYMENT_FREQUENCY: 1,
+  DESCRIPTION: 2,
+  PRICE: 3,
+  STATUS: 4,
+  EXECUTION_DATE: 5,
+});
+
+const CLIENTS_COL = Object.freeze({
+  CLIENT_NAME: 0,
+  PAYMENT_IDENTIFICATION: 1,
+  CONTACT_DETAILS: 2,
+});
+
+const BANK_STATEMENT_COL = Object.freeze({
+  DATE: 0,
+  DESCRIPTION: 1,
+  AMOUNT: 2,
+  INVOICE_NUMBER: 3,
+  CLIENT: 4,
+});
+
+const RECONCILIATION_COL = Object.freeze({
+  CLIENT: 0,
+  INVOICE_NUMBER: 1,
+  PERIOD: 2,
+  TOTAL: 3,
+  DUE_DATE: 4,
+  STATUS: 5,
+  PAID_DATE: 6,
+});
+
+const RECONCILIATION_HEADERS = Object.freeze(["Client", "Invoice Number", "Period", "Total", "Due Date", "Status", "Paid Date"]);
+
+const STATUS = Object.freeze({
+  EXECUTED: "executed",
+  SENT: "Sent",
+  PENDING: "Pending",
+  PAID: "Paid",
+});
+
+const FORMATS = Object.freeze({
+  DATE: "dd/MM/yyyy",
+  COMPACT_DATE: "yyyyMMdd",
+  DOLLARS: "$#,##0.00",
+  EUROS: "€#,##0.00",
+});
+
+const COLORS = Object.freeze({
+  FULL_MATCH: "#b6d7a8",
+  PARTIAL_MATCH: "#ffe599",
+  STATEMENT_HEADER: "#4a86c8",
+  STATEMENT_HEADER_TEXT: "#ffffff",
+  STATEMENT_SUBTITLE: "#666666",
+  STATEMENT_FOOTER: "#f3f3f3",
+});
+
+const INVOICE_FORM_DIALOG = Object.freeze({ WIDTH: 360, HEIGHT: 640 });
+
+/***
+ * ========================================================================================================================================
+ * Utilities
+ * ========================================================================================================================================
+ */
+class UserFacingError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "UserFacingError";
+  }
 }
 
-function getSheetByNameCaseInsensitive(ss, sheetName) {
-  const targetName = String(sheetName).toLowerCase();
-  const sheets = ss.getSheets();
-  for (let i = 0; i < sheets.length; i++) {
-    if (sheets[i].getName().toLowerCase() === targetName) {
-      return sheets[i];
+class Text {
+  static clean(value) {
+    return String(value).trim();
+  }
+
+  static equalsIgnoringCase(a, b) {
+    return Text.clean(a).toLowerCase() === Text.clean(b).toLowerCase();
+  }
+
+  static compareNames(a, b) {
+    return a.localeCompare(b, undefined, { sensitivity: "base" });
+  }
+
+  static escapeHtml(text) {
+    return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+  }
+
+  static toSafeFileName(name) {
+    return name.replace(/[\\\/\?\*\[\]]/g, "_").substring(0, 100);
+  }
+
+  static uniqueIgnoringCase(values) {
+    const seen = new Set();
+    return values.filter(value => {
+      const key = value.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+}
+
+class DebugLog {
+  static write(step, details) {
+    const payload = details === undefined ? "" : " " + JSON.stringify(details);
+    Logger.log(APP.DEBUG_PREFIX + " " + step + payload);
+  }
+
+  static describeError(err) {
+    return { message: err.message || String(err), stack: err.stack || "" };
+  }
+
+  static describeFile(file) {
+    return { name: file.getName(), id: file.getId(), url: file.getUrl(), size: file.getSize() };
+  }
+}
+
+class SheetDates {
+  static parse(value) {
+    if (SheetDates.isValidDate(value)) {
+      return value;
+    }
+
+    if (typeof value === "number" && !isNaN(value)) {
+      return SheetDates.validOrNull(new Date(Math.round((value - 25569) * 86400000)));
+    }
+
+    const text = String(value || "").trim();
+    if (!text) {
+      return null;
+    }
+
+    const dayMonthYear = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (dayMonthYear) {
+      return SheetDates.validOrNull(new Date(Number(dayMonthYear[3]), Number(dayMonthYear[2]) - 1, Number(dayMonthYear[1])));
+    }
+
+    const yearMonthDay = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (yearMonthDay) {
+      return SheetDates.validOrNull(new Date(Number(yearMonthDay[1]), Number(yearMonthDay[2]) - 1, Number(yearMonthDay[3])));
+    }
+
+    return SheetDates.validOrNull(new Date(text));
+  }
+
+  static isValidDate(value) {
+    return value instanceof Date && !isNaN(value.getTime());
+  }
+
+  static validOrNull(date) {
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  static format(date, pattern) {
+    return Utilities.formatDate(date, Session.getScriptTimeZone(), pattern || FORMATS.DATE);
+  }
+
+  static formatIfDate(value) {
+    return value instanceof Date ? SheetDates.format(value) : String(value || "").trim();
+  }
+
+  static isoWeekOf(date) {
+    const thursday = SheetDates.thursdayOfWeekContaining(date);
+    const isoYear = thursday.getFullYear();
+    const weekOneThursday = SheetDates.thursdayOfWeekContaining(new Date(isoYear, 0, 4));
+    const week = 1 + Math.floor((thursday - weekOneThursday) / 86400000 / 7);
+    const monday = new Date(thursday.getFullYear(), thursday.getMonth(), thursday.getDate() - 3);
+    const sunday = new Date(thursday.getFullYear(), thursday.getMonth(), thursday.getDate() + 3);
+    return { isoYear, week, monday, sunday };
+  }
+
+  static thursdayOfWeekContaining(date) {
+    const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const isoDayOfWeek = day.getDay() === 0 ? 7 : day.getDay();
+    day.setDate(day.getDate() + 4 - isoDayOfWeek);
+    return day;
+  }
+}
+
+/***
+ * ========================================================================================================================================
+ * Spreadsheet access
+ * ========================================================================================================================================
+ */
+class SpreadsheetGateway {
+  constructor(spreadsheet) {
+    this.spreadsheet = spreadsheet;
+  }
+
+  static active() {
+    return new SpreadsheetGateway(SpreadsheetApp.getActiveSpreadsheet());
+  }
+
+  get id() {
+    return this.spreadsheet.getId();
+  }
+
+  findSheet(name) {
+    const targetName = String(name).toLowerCase();
+    return this.spreadsheet.getSheets().find(sheet => sheet.getName().toLowerCase() === targetName) || null;
+  }
+
+  hasSheet(name) {
+    return this.findSheet(name) !== null;
+  }
+
+  requireSheet(name) {
+    const sheet = this.findSheet(name);
+    if (!sheet) {
+      throw new UserFacingError(`Sheet "${name}" not found.`);
+    }
+    return sheet;
+  }
+
+  findOrCreateSheet(name, initializeNewSheet) {
+    const existing = this.findSheet(name);
+    if (existing) return existing;
+
+    const created = this.spreadsheet.insertSheet(name);
+    if (initializeNewSheet) initializeNewSheet(created);
+    return created;
+  }
+
+  recreateSheet(name) {
+    this.deleteSheetsNamed(name);
+    return this.spreadsheet.insertSheet(name);
+  }
+
+  copySheet(templateSheet) {
+    return templateSheet.copyTo(this.spreadsheet);
+  }
+
+  deleteSheet(sheet) {
+    this.spreadsheet.deleteSheet(sheet);
+  }
+
+  deleteSheetsNamed(name) {
+    const targetName = name.toLowerCase();
+    this.spreadsheet.getSheets()
+    .filter(sheet => sheet.getName().toLowerCase() === targetName)
+    .forEach(sheet => this.spreadsheet.deleteSheet(sheet));
+  }
+
+  flush() {
+    SpreadsheetApp.flush();
+  }
+
+  static dataRowsOf(sheet) {
+    return sheet.getDataRange().getValues()
+    .map((values, index) => ({ values, rowNumber: index + 1 }))
+    .slice(1);
+  }
+}
+
+/***
+ * ========================================================================================================================================
+ * Domain models
+ * ========================================================================================================================================
+ */
+class ClientSelection {
+  constructor(value) {
+    this.value = value;
+  }
+
+  get isAllClients() {
+    return this.value === APP.ALL_CLIENTS;
+  }
+
+  includes(clientName) {
+    return this.isAllClients || Text.equalsIgnoringCase(clientName, this.value);
+  }
+
+  describe() {
+    return this.isAllClients ? "" : ` for client "${this.value}"`;
+  }
+}
+
+class InvoicePeriod {
+  constructor(from, to) {
+    this.from = from;
+    this.to = to;
+  }
+
+  static fromIsoDates(fromIsoDate, toIsoDate) {
+    return new InvoicePeriod(new Date(fromIsoDate + "T00:00:00"), new Date(toIsoDate + "T23:59:59"));
+  }
+
+  contains(date) {
+    return Boolean(date) && date >= this.from && date <= this.to;
+  }
+
+  get label() {
+    const from = SheetDates.format(this.from);
+    const to = SheetDates.format(this.to);
+    return from === to ? "EXECUTION DATE: " + from : "PERIOD:" + from + " – " + to;
+  }
+
+  describe() {
+    return `${this.from.toLocaleDateString()} – ${this.to.toLocaleDateString()}`;
+  }
+}
+
+class InvoiceRequest {
+  constructor({ client, fromDate, toDate, status, paymentDate }) {
+    this.clientSelection = new ClientSelection(client);
+    this.period = InvoicePeriod.fromIsoDates(fromDate, toDate);
+    this.status = status;
+    this.dueDate = InvoiceRequest.resolveDueDate(paymentDate);
+  }
+
+  static resolveDueDate(paymentDate) {
+    if (paymentDate) {
+      const parsed = SheetDates.parse(paymentDate) || new Date(paymentDate + "T00:00:00");
+      if (!isNaN(parsed.getTime())) {
+        return parsed;
+      }
+    }
+    return new Date();
+  }
+
+  get isPaid() {
+    return Text.equalsIgnoringCase(this.status, STATUS.PAID);
+  }
+
+  get dueDateLabel() {
+    const formattedDate = SheetDates.format(this.dueDate);
+    return this.isPaid ? "PAID ON: " + formattedDate : "DUE DATE: " + formattedDate;
+  }
+}
+
+class WorkItem {
+  constructor(values, rowNumber) {
+    this.rowNumber = rowNumber;
+    this.client = Text.clean(values[WORKSHEET_COL.CLIENT]);
+    this.description = Text.clean(values[WORKSHEET_COL.DESCRIPTION]);
+    this.price = Number(values[WORKSHEET_COL.PRICE]) || 0;
+    this.status = Text.clean(values[WORKSHEET_COL.STATUS]);
+    this.executionDateCell = values[WORKSHEET_COL.EXECUTION_DATE];
+    this.executionDate = SheetDates.parse(this.executionDateCell);
+  }
+
+  get isExecuted() {
+    return this.status.toLowerCase() === STATUS.EXECUTED;
+  }
+
+  get hasDateCell() {
+    return SheetDates.isValidDate(this.executionDateCell);
+  }
+
+  isReadyToInvoice(clientSelection, period) {
+    return this.isExecuted && clientSelection.includes(this.client) && period.contains(this.executionDate);
+  }
+}
+
+class Client {
+  constructor(name, paymentIdentification, contactDetails) {
+    this.name = name;
+    this.paymentIdentification = paymentIdentification;
+    this.contactDetails = contactDetails;
+  }
+
+  get hasContactDetails() {
+    return this.contactDetails !== "";
+  }
+
+  isMentionedIn(bankDescription) {
+    return this.paymentIdentification !== ""
+        && bankDescription.toLowerCase().includes(this.paymentIdentification.toLowerCase());
+  }
+}
+
+class InvoiceLine {
+  constructor(description, price) {
+    this.description = description;
+    this.price = price;
+    this.units = 0;
+  }
+
+  addUnit() {
+    this.units += 1;
+  }
+
+  get total() {
+    return this.units * this.price;
+  }
+}
+
+class ClientInvoice {
+  constructor(clientName) {
+    this.clientName = clientName;
+    this.linesByDescription = new Map();
+    this.number = null;
+    this.pdfFile = null;
+  }
+
+  static groupByClient(workItems) {
+    const invoicesByClient = new Map();
+    for (const item of workItems) {
+      if (!invoicesByClient.has(item.client)) {
+        invoicesByClient.set(item.client, new ClientInvoice(item.client));
+      }
+      invoicesByClient.get(item.client).add(item);
+    }
+    return [...invoicesByClient.values()];
+  }
+
+  add(workItem) {
+    if (!this.linesByDescription.has(workItem.description)) {
+      this.linesByDescription.set(workItem.description, new InvoiceLine(workItem.description, workItem.price));
+    }
+    this.linesByDescription.get(workItem.description).addUnit();
+  }
+
+  get lines() {
+    return [...this.linesByDescription.values()];
+  }
+
+  get total() {
+    return this.lines.reduce((sum, line) => sum + line.total, 0);
+  }
+
+  assignNumber() {
+    this.number = SheetDates.format(new Date(), FORMATS.COMPACT_DATE) + String(Math.floor(Math.random() * 100) + 1);
+    return this.number;
+  }
+}
+
+class ReconciliationRecord {
+  constructor(values, rowNumber) {
+    this.rowNumber = rowNumber;
+    this.client = Text.clean(values[RECONCILIATION_COL.CLIENT]);
+    this.invoiceNumber = Text.clean(values[RECONCILIATION_COL.INVOICE_NUMBER]);
+    this.period = Text.clean(values[RECONCILIATION_COL.PERIOD]);
+    this.total = Number(values[RECONCILIATION_COL.TOTAL]) || 0;
+    this.dueDateCell = values[RECONCILIATION_COL.DUE_DATE];
+    this.status = Text.clean(values[RECONCILIATION_COL.STATUS]);
+    this.paidDateCell = values[RECONCILIATION_COL.PAID_DATE];
+  }
+
+  get isPending() {
+    return Text.equalsIgnoringCase(this.status, STATUS.PENDING);
+  }
+
+  get isPaid() {
+    return Text.equalsIgnoringCase(this.status, STATUS.PAID);
+  }
+
+  belongsTo(clientName) {
+    return Text.equalsIgnoringCase(this.client, clientName);
+  }
+}
+
+class BankTransaction {
+  constructor(values, rowNumber) {
+    this.rowNumber = rowNumber;
+    this.paymentDate = Text.clean(values[BANK_STATEMENT_COL.DATE]);
+    this.description = Text.clean(values[BANK_STATEMENT_COL.DESCRIPTION]);
+    this.amount = Number(values[BANK_STATEMENT_COL.AMOUNT]) || 0;
+    this.invoiceNumber = Text.clean(values[BANK_STATEMENT_COL.INVOICE_NUMBER]);
+  }
+}
+
+/***
+ * ========================================================================================================================================
+ * Repositories
+ * ========================================================================================================================================
+ */
+class WorksheetRepository {
+  constructor(gateway) {
+    this.gateway = gateway;
+  }
+
+  findAll() {
+    const sheet = this.gateway.requireSheet(SHEET_NAMES.WORKSHEET);
+    return SpreadsheetGateway.dataRowsOf(sheet).map(row => new WorkItem(row.values, row.rowNumber));
+  }
+
+  markAsSent(workItems) {
+    const sheet = this.gateway.requireSheet(SHEET_NAMES.WORKSHEET);
+    workItems.forEach(item => sheet.getRange(item.rowNumber, WORKSHEET_COL.STATUS + 1).setValue(STATUS.SENT));
+    return workItems.length;
+  }
+}
+
+class ClientRepository {
+  constructor(gateway) {
+    this.gateway = gateway;
+  }
+
+  findAll() {
+    const sheet = this.gateway.findSheet(SHEET_NAMES.CLIENTS);
+    return sheet ? ClientRepository.readClients(sheet) : [];
+  }
+
+  requireAll() {
+    return ClientRepository.readClients(this.gateway.requireSheet(SHEET_NAMES.CLIENTS));
+  }
+
+  static readClients(sheet) {
+    return SpreadsheetGateway.dataRowsOf(sheet)
+    .map(row => row.values)
+    .filter(values => Text.clean(values[CLIENTS_COL.CLIENT_NAME]) !== "")
+    .map(values => new Client(
+        Text.clean(values[CLIENTS_COL.CLIENT_NAME]),
+        Text.clean(values[CLIENTS_COL.PAYMENT_IDENTIFICATION]),
+        Text.clean(values[CLIENTS_COL.CONTACT_DETAILS])
+    ));
+  }
+
+  static sortedNames(clients) {
+    return clients.map(client => client.name).sort(Text.compareNames);
+  }
+
+  static indexByName(clients) {
+    return new Map(clients.map(client => [client.name.toLowerCase(), client]));
+  }
+}
+
+class ReconciliationRepository {
+  constructor(gateway) {
+    this.gateway = gateway;
+  }
+
+  findAll() {
+    const sheet = this.gateway.findSheet(SHEET_NAMES.RECONCILIATION);
+    return sheet ? ReconciliationRepository.readRecords(sheet) : [];
+  }
+
+  requireAll() {
+    return ReconciliationRepository.readRecords(this.gateway.requireSheet(SHEET_NAMES.RECONCILIATION));
+  }
+
+  findPending() {
+    return this.requireAll().filter(record => record.isPending);
+  }
+
+  findByClient(clientName) {
+    return this.requireAll().filter(record => record.belongsTo(clientName));
+  }
+
+  findClientsAlreadyInvoiced(clientNames, periodLabel) {
+    const wanted = new Set(clientNames.map(name => name.toLowerCase()));
+    const alreadyInvoiced = this.findAll()
+    .filter(record => wanted.has(record.client.toLowerCase()) && record.period === periodLabel)
+    .map(record => record.client);
+    return [...new Set(alreadyInvoiced)];
+  }
+
+  appendInvoices(invoices, periodLabel, request) {
+    const sheet = this.gateway.findOrCreateSheet(SHEET_NAMES.RECONCILIATION, ReconciliationRepository.writeHeaders);
+    const dueDate = SheetDates.format(request.dueDate);
+    const rows = invoices.map(invoice => [
+      invoice.clientName,
+      invoice.number,
+      periodLabel,
+      invoice.total,
+      dueDate,
+      request.status,
+      request.isPaid ? dueDate : "",
+    ]);
+
+    const lastRow = Math.max(sheet.getLastRow(), 1);
+    sheet.getRange(lastRow + 1, 1, rows.length, RECONCILIATION_HEADERS.length).setValues(rows);
+  }
+
+  markPaid(paymentDatesByInvoiceNumber) {
+    const sheet = this.gateway.requireSheet(SHEET_NAMES.RECONCILIATION);
+    ReconciliationRepository.readRecords(sheet)
+    .filter(record => record.isPending && paymentDatesByInvoiceNumber.has(record.invoiceNumber))
+    .forEach(record => {
+      sheet.getRange(record.rowNumber, RECONCILIATION_COL.STATUS + 1).setValue(STATUS.PAID);
+      sheet.getRange(record.rowNumber, RECONCILIATION_COL.PAID_DATE + 1).setValue(paymentDatesByInvoiceNumber.get(record.invoiceNumber));
+    });
+  }
+
+  static readRecords(sheet) {
+    return SpreadsheetGateway.dataRowsOf(sheet).map(row => new ReconciliationRecord(row.values, row.rowNumber));
+  }
+
+  static writeHeaders(sheet) {
+    sheet.getRange(1, 1, 1, RECONCILIATION_HEADERS.length).setValues([RECONCILIATION_HEADERS]).setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+}
+
+class BankStatementRepository {
+  constructor(gateway) {
+    this.gateway = gateway;
+    this.cachedSheet = null;
+  }
+
+  findAll() {
+    return SpreadsheetGateway.dataRowsOf(this.sheet()).map(row => new BankTransaction(row.values, row.rowNumber));
+  }
+
+  markFullMatch(transaction, invoice) {
+    const sheet = this.sheet();
+    sheet.getRange(transaction.rowNumber, BANK_STATEMENT_COL.INVOICE_NUMBER + 1).setValue(invoice.invoiceNumber);
+    sheet.getRange(transaction.rowNumber, BANK_STATEMENT_COL.CLIENT + 1).setValue(invoice.client);
+    this.highlight(sheet, transaction, COLORS.FULL_MATCH);
+  }
+
+  markPartialMatch(transaction, clientName) {
+    const sheet = this.sheet();
+    sheet.getRange(transaction.rowNumber, BANK_STATEMENT_COL.CLIENT + 1).setValue(clientName);
+    this.highlight(sheet, transaction, COLORS.PARTIAL_MATCH);
+  }
+
+  highlight(sheet, transaction, color) {
+    sheet.getRange(transaction.rowNumber, 1, 1, Object.keys(BANK_STATEMENT_COL).length).setBackground(color);
+  }
+
+  sheet() {
+    if (!this.cachedSheet) {
+      this.cachedSheet = this.gateway.requireSheet(SHEET_NAMES.BANK_STATEMENT);
+    }
+    return this.cachedSheet;
+  }
+}
+
+/***
+ * ========================================================================================================================================
+ * Drive and PDF export
+ * ========================================================================================================================================
+ */
+class InvoiceFolders {
+  constructor(gateway) {
+    this.gateway = gateway;
+    this.cachedRoot = null;
+  }
+
+  root() {
+    if (!this.cachedRoot) {
+      const parents = DriveApp.getFileById(this.gateway.id).getParents();
+      const spreadsheetFolder = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
+      this.cachedRoot = InvoiceFolders.findOrCreateChild(spreadsheetFolder, DRIVE_FOLDERS.INVOICES);
+    }
+    return this.cachedRoot;
+  }
+
+  forClient(clientName) {
+    return InvoiceFolders.findOrCreateChild(this.root(), Text.toSafeFileName(clientName));
+  }
+
+  forClientStatements(clientName) {
+    return InvoiceFolders.findOrCreateChild(this.forClient(clientName), DRIVE_FOLDERS.STATEMENTS);
+  }
+
+  static findOrCreateChild(parentFolder, folderName) {
+    const existing = parentFolder.getFoldersByName(folderName);
+    return existing.hasNext() ? existing.next() : parentFolder.createFolder(folderName);
+  }
+}
+
+class PdfExporter {
+  constructor(gateway) {
+    this.gateway = gateway;
+  }
+
+  saveInvoice(sheet, folder, clientName, invoiceNumber) {
+    const fileName = "Invoice_" + Text.toSafeFileName(clientName) + "_" + invoiceNumber + ".pdf";
+    return this.save(sheet, folder, clientName, fileName);
+  }
+
+  saveStatement(sheet, folder, clientName) {
+    const fileName = "Statement_" + Text.toSafeFileName(clientName) + ".pdf";
+    PdfExporter.trashFilesNamed(folder, fileName);
+    return this.save(sheet, folder, clientName, fileName);
+  }
+
+  save(sheet, folder, clientName, fileName) {
+    const blob = this.exportSheet(sheet, clientName);
+    blob.setName(fileName);
+    const file = folder.createFile(blob);
+    DebugLog.write("pdf.export.saved", { client: clientName, ...DebugLog.describeFile(file) });
+    return file;
+  }
+
+  exportSheet(sheet, clientName) {
+    DebugLog.write("pdf.export.start", { client: clientName, sheetName: sheet.getName(), sheetId: sheet.getSheetId() });
+
+    const response = UrlFetchApp.fetch(this.exportUrl(sheet), {
+      headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() },
+      muteHttpExceptions: true,
+    });
+
+    const statusCode = response.getResponseCode();
+    const blob = response.getBlob();
+    const blobBytes = blob.getBytes().length;
+    DebugLog.write("pdf.export.response", { client: clientName, statusCode, contentType: blob.getContentType(), blobBytes });
+
+    if (statusCode !== 200) {
+      DebugLog.write("pdf.export.failed", { client: clientName, statusCode, preview: blob.getDataAsString().slice(0, 200) });
+      throw new Error("PDF export failed for " + clientName + " (HTTP " + statusCode + ").");
+    }
+    if (blobBytes < 500) {
+      throw new Error("PDF export for " + clientName + " returned an empty file (" + blobBytes + " bytes).");
+    }
+    return blob;
+  }
+
+  exportUrl(sheet) {
+    return "https://docs.google.com/spreadsheets/d/" + this.gateway.id + "/export?"
+        + "format=pdf&gid=" + sheet.getSheetId()
+        + "&size=A4&portrait=true&fitw=true&gridlines=false"
+        + "&printtitle=false&sheetnames=false&pagenum=UNDEFINED&fzr=false";
+  }
+
+  static trashFilesNamed(folder, fileName) {
+    const existing = folder.getFilesByName(fileName);
+    while (existing.hasNext()) {
+      existing.next().setTrashed(true);
     }
   }
-  return null;
-}
-
-function onOpen() {
-
-  SpreadsheetApp.getUi()
-  .createMenu('Obama Finance')
-  .addItem('Invoice - Generate', 'generateInvoicesPrompt')
-  .addSeparator()
-  .addItem('Statement - Generate', 'generateInvoiceReport')
-  .addSeparator()
-  .addItem('Worksheet - Refresh report', 'refreshWeeklyTotalsSheet')
-  .addSeparator()
-  .addItem('Reconcile - Update Statements', 'updateBankStatements')
-  .addSeparator()
-  .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
-  .addSeparator()
-  .addItem('Mobile - Web app link', 'showMobileWebAppLink')
-  .addSeparator()
-  .addItem('Script version', 'showScriptInstallVersion')
-  .addToUi();
-}
-
-function userAlert(feedback, message) {
-  if (feedback) {
-    feedback.alert(message);
-  } else {
-    SpreadsheetApp.getUi().alert(message);
-  }
-}
-
-function parseSheetDate(value) {
-  if (value instanceof Date && !isNaN(value.getTime())) {
-    return value;
-  }
-
-  if (typeof value === "number" && !isNaN(value)) {
-    const serialDate = new Date(Math.round((value - 25569) * 86400000));
-    return isNaN(serialDate.getTime()) ? null : serialDate;
-  }
-
-  const text = String(value || "").trim();
-  if (!text) {
-    return null;
-  }
-
-  const dmyMatch = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (dmyMatch) {
-    const parsed = new Date(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]));
-    return isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  const ymdMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (ymdMatch) {
-    const parsed = new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]));
-    return isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  const parsed = new Date(text);
-  return isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function getClientsSilent() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = getSheetByNameCaseInsensitive(ss, CLIENTS_SHEET_NAME);
-  if (!sheet) {
-    return [];
-  }
-
-  const data = sheet.getDataRange().getValues();
-  const rows = data.slice(1);
-
-  return rows
-  .filter(row => String(row[CLIENTS_COL.CLIENT_NAME]).trim() !== "")
-  .map(row => ({
-    clientName: String(row[CLIENTS_COL.CLIENT_NAME]).trim(),
-    paymentIdentification: String(row[CLIENTS_COL.PAYMENT_IDENTIFICATION]).trim(),
-    contactEmail: String(row[CLIENTS_COL.CONTACT_EMAIL]).trim(),
-  }));
 }
 
 /***
  * ========================================================================================================================================
- * Mobile web app
+ * Invoice generation
  * ========================================================================================================================================
  */
-const MOBILE_WEB_APP_TITLE = "Obama Finance";
-const LEGACY_MOBILE_TRIGGER_HANDLER = "handleMobileSheetEdit";
+class InvoiceTemplateLayout {
+  constructor(headerRow, totalDueRow, columns) {
+    this.headerRow = headerRow;
+    this.totalDueRow = totalDueRow;
+    this.columns = columns;
+  }
 
-function doGet() {
-  return HtmlService.createHtmlOutput(buildInvoiceFormHtml({ inDialog: false }))
-  .setTitle(MOBILE_WEB_APP_TITLE)
-  .addMetaTag("viewport", "width=device-width, initial-scale=1");
+  static read(sheet) {
+    const rows = InvoiceTemplateLayout.upperCaseCells(sheet);
+    let headerRow = -1;
+    let totalDueRow = -1;
+    const columns = {};
+
+    rows.forEach((cells, index) => {
+      if (headerRow === -1 && cells.includes("ITEM")) {
+        headerRow = index + 1;
+        Object.assign(columns, InvoiceTemplateLayout.mapHeaderColumns(cells));
+      }
+      if (InvoiceTemplateLayout.isTotalDueRow(cells)) {
+        totalDueRow = index + 1;
+      }
+    });
+
+    return new InvoiceTemplateLayout(headerRow, totalDueRow, columns);
+  }
+
+  static mapHeaderColumns(cells) {
+    const headerToColumn = { "ITEM": "item", "JOB DESCRIPTION": "description", "UNITS": "units", "PRICE": "price", "TOTAL": "total" };
+    const columns = {};
+    cells.forEach((cell, index) => {
+      if (headerToColumn[cell]) columns[headerToColumn[cell]] = index + 1;
+    });
+    return columns;
+  }
+
+  static findFirstTotalDueRow(sheet) {
+    const index = InvoiceTemplateLayout.upperCaseCells(sheet).findIndex(InvoiceTemplateLayout.isTotalDueRow);
+    return index === -1 ? -1 : index + 1;
+  }
+
+  static isTotalDueRow(cells) {
+    return cells.some(cell => cell.includes("TOTAL DUE"));
+  }
+
+  static upperCaseCells(sheet) {
+    return sheet.getDataRange().getValues().map(row => row.map(cell => String(cell).trim().toUpperCase()));
+  }
+
+  get isValid() {
+    return this.headerRow !== -1 && this.totalDueRow !== -1;
+  }
+
+  get firstItemRow() {
+    return this.headerRow + 1;
+  }
+
+  get availableItemRows() {
+    return this.totalDueRow - this.firstItemRow;
+  }
 }
 
-function escapeHtml(text) {
-  return String(text)
-  .replace(/&/g, "&amp;")
-  .replace(/</g, "&lt;")
-  .replace(/>/g, "&gt;")
-  .replace(/"/g, "&quot;")
-  .replace(/'/g, "&#39;");
+class InvoiceTemplateRenderer {
+  constructor(gateway, templateSheet) {
+    this.gateway = gateway;
+    this.templateSheet = templateSheet;
+  }
+
+  render(invoice, request, periodLabel) {
+    const sheet = this.copyTemplateAs(Text.toSafeFileName(`Invoice-${invoice.clientName}`));
+
+    sheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(invoice.clientName);
+    sheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(request.dueDateLabel);
+    sheet.createTextFinder("{{INVOICE_NUMBER}}").replaceAllWith(invoice.number);
+    sheet.createTextFinder("{{PERIOD}}").replaceAllWith(periodLabel || "");
+
+    this.writeLines(sheet, invoice);
+    return sheet;
+  }
+
+  copyTemplateAs(sheetName) {
+    this.gateway.deleteSheetsNamed(sheetName);
+    this.gateway.flush();
+
+    const sheet = this.gateway.copySheet(this.templateSheet);
+    sheet.setName(`__invoice_${Utilities.getUuid().slice(0, 8)}`);
+    this.gateway.flush();
+    this.gateway.deleteSheetsNamed(sheetName);
+    this.gateway.flush();
+    sheet.setName(sheetName);
+    return sheet;
+  }
+
+  writeLines(sheet, invoice) {
+    const layout = InvoiceTemplateLayout.read(sheet);
+    const lines = invoice.lines;
+    if (!layout.isValid) {
+      DebugLog.write("template.lineItemsSkipped", { sheetName: sheet.getName(), headerRow: layout.headerRow, totalDueRow: layout.totalDueRow });
+      return;
+    }
+
+    InvoiceTemplateRenderer.resizeItemRows(sheet, layout, lines.length + 1);
+
+    const { columns } = layout;
+    lines.forEach((line, index) => {
+      const row = layout.firstItemRow + index;
+      if (columns.item) sheet.getRange(row, columns.item).setValue(index + 1);
+      if (columns.description) sheet.getRange(row, columns.description).setValue(line.description);
+      if (columns.units) sheet.getRange(row, columns.units).setValue(line.units);
+      if (columns.price) sheet.getRange(row, columns.price).setValue(line.price);
+      if (columns.total) sheet.getRange(row, columns.total).setValue(line.total);
+    });
+
+    const totalDueRow = InvoiceTemplateLayout.findFirstTotalDueRow(sheet);
+    if (totalDueRow !== -1 && columns.total) {
+      sheet.getRange(totalDueRow, columns.total).setValue(invoice.total);
+    }
+  }
+
+  static resizeItemRows(sheet, layout, neededRows) {
+    const availableRows = layout.availableItemRows;
+    if (neededRows > availableRows) {
+      sheet.insertRowsAfter(layout.firstItemRow, neededRows - availableRows);
+    } else if (neededRows < availableRows) {
+      sheet.deleteRows(layout.firstItemRow + neededRows, availableRows - neededRows);
+    }
+  }
 }
 
-function removeLegacyMobileTriggers() {
-  ScriptApp.getProjectTriggers()
-  .filter(trigger => trigger.getHandlerFunction() === LEGACY_MOBILE_TRIGGER_HANDLER)
-  .forEach(trigger => ScriptApp.deleteTrigger(trigger));
+class InvoiceGenerationService {
+  constructor(context) {
+    this.gateway = context.gateway;
+    this.worksheet = context.worksheet;
+    this.reconciliation = context.reconciliation;
+    this.folders = context.folders;
+    this.pdfExporter = context.pdfExporter;
+    this.weeklyTotals = context.weeklyTotals;
+    this.notifier = context.notifier;
+  }
+
+  generate(request) {
+    const workItems = this.findWorkToInvoice(request);
+    const invoices = ClientInvoice.groupByClient(workItems);
+    const periodLabel = request.period.label;
+    this.ensureNotAlreadyInvoiced(invoices, periodLabel);
+
+    const renderer = new InvoiceTemplateRenderer(this.gateway, this.gateway.requireSheet(SHEET_NAMES.INVOICE_TEMPLATE));
+    invoices.forEach(invoice => this.createPdf(invoice, request, periodLabel, renderer));
+
+    this.reconciliation.appendInvoices(invoices, periodLabel, request);
+    const sentCount = this.worksheet.markAsSent(workItems);
+    DebugLog.write("pipeline.statusUpdated", { sentCount });
+
+    this.weeklyTotals.refresh();
+
+    const result = {
+      folder: this.folders.root(),
+      files: invoices.map(invoice => invoice.pdfFile),
+      drafts: this.notifier.createEmailDrafts(invoices, periodLabel),
+      whatsappLinks: this.notifier.buildWhatsAppLinks(invoices, periodLabel),
+    };
+    DebugLog.write("pipeline.complete", { draftCount: result.drafts.length, whatsappCount: result.whatsappLinks.length });
+    return result;
+  }
+
+  findWorkToInvoice(request) {
+    const allItems = this.worksheet.findAll();
+    const readyItems = allItems.filter(item => item.isReadyToInvoice(request.clientSelection, request.period));
+    DebugLog.write("pipeline.rows", {
+      totalRows: allItems.length,
+      executedRows: readyItems.length,
+      clients: [...new Set(readyItems.map(item => item.client))],
+    });
+
+    if (readyItems.length === 0) {
+      throw new UserFacingError(`No executed records found${request.clientSelection.describe()} within period ${request.period.describe()}.`);
+    }
+    return readyItems;
+  }
+
+  ensureNotAlreadyInvoiced(invoices, periodLabel) {
+    const duplicates = this.reconciliation.findClientsAlreadyInvoiced(invoices.map(invoice => invoice.clientName), periodLabel);
+    if (duplicates.length === 0) return;
+
+    DebugLog.write("duplicateCheck.blocked", { period: periodLabel, clients: duplicates });
+    throw new UserFacingError("Invoices already exist for the following clients in period " + periodLabel + ":\n\n" + duplicates.join("\n"));
+  }
+
+  createPdf(invoice, request, periodLabel, renderer) {
+    const folder = this.folders.forClient(invoice.clientName);
+    invoice.assignNumber();
+    let sheet = null;
+
+    try {
+      sheet = renderer.render(invoice, request, periodLabel);
+      this.gateway.flush();
+      invoice.pdfFile = this.pdfExporter.saveInvoice(sheet, folder, invoice.clientName, invoice.number);
+    } catch (err) {
+      DebugLog.write("save.client.error", { client: invoice.clientName, ...DebugLog.describeError(err) });
+      throw err;
+    } finally {
+      if (sheet) {
+        this.gateway.deleteSheet(sheet);
+        this.gateway.flush();
+      }
+    }
+  }
 }
 
-function showMobileWebAppLink() {
-  removeLegacyMobileTriggers();
+/***
+ * ========================================================================================================================================
+ * Weekly totals report
+ * ========================================================================================================================================
+ */
+class WeeklyTotalsReport {
+  constructor(gateway, worksheet) {
+    this.gateway = gateway;
+    this.worksheet = worksheet;
+  }
 
-  const ui = SpreadsheetApp.getUi();
-  const url = ScriptApp.getService().getUrl();
-  if (!url) {
-    ui.alert(
-        "Mobile web app",
-        "The web app is not deployed yet.\n\n"
-        + "In the Apps Script editor: Deploy → New deployment → Web app\n"
-        + "Execute as: Me\n"
-        + "Who has access: Only myself\n\n"
-        + "Then run this menu item again to get the link.",
-        ui.ButtonSet.OK
+  refresh() {
+    const weeks = WeeklyTotalsReport.totalsByWeek(this.worksheet.findAll());
+    const report = this.gateway.findOrCreateSheet(SHEET_NAMES.WEEKLY_TOTALS);
+    report.clearContents();
+
+    const headers = ["Week of the year", "Date from – Date to", "Total"];
+    report.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+    report.setFrozenRows(1);
+
+    if (weeks.length > 0) {
+      const body = weeks.map(week => [week.label, week.periodLabel, week.total]);
+      report.getRange(2, 1, body.length, headers.length).setValues(body);
+      report.getRange(2, 3, body.length, 1).setNumberFormat(FORMATS.DOLLARS);
+    }
+
+    WeeklyTotalsReport.writeInvoiceTotalsSummary(report);
+    report.autoResizeColumns(1, headers.length);
+    report.autoResizeColumns(5, 4);
+  }
+
+  static totalsByWeek(workItems) {
+    const weeksByLabel = new Map();
+
+    workItems.filter(item => item.hasDateCell).forEach(item => {
+      const { isoYear, week, monday, sunday } = SheetDates.isoWeekOf(item.executionDateCell);
+      const label = isoYear + "-W" + String(week).padStart(2, "0");
+      if (!weeksByLabel.has(label)) {
+        weeksByLabel.set(label, {
+          sortKey: isoYear * 100 + week,
+          label,
+          periodLabel: SheetDates.format(monday) + " – " + SheetDates.format(sunday),
+          total: 0,
+        });
+      }
+      weeksByLabel.get(label).total += item.price;
+    });
+
+    return [...weeksByLabel.values()].sort((a, b) => a.sortKey - b.sortKey);
+  }
+
+  static writeInvoiceTotalsSummary(sheet) {
+    const statusRange = "'" + SHEET_NAMES.RECONCILIATION + "'!F2:F";
+    const totalRange = "'" + SHEET_NAMES.RECONCILIATION + "'!D2:D";
+
+    sheet.getRange("E1").setValue("Total pending").setFontWeight("bold");
+    sheet.getRange("G1").setValue("Total paid").setFontWeight("bold");
+    sheet.getRange("F1").setFormula("=SUMIF(" + statusRange + ', "' + STATUS.PENDING + '", ' + totalRange + ")");
+    sheet.getRange("H1").setFormula("=SUMIF(" + statusRange + ', "' + STATUS.PAID + '", ' + totalRange + ")");
+    sheet.getRange("F1").setNumberFormat(FORMATS.DOLLARS);
+    sheet.getRange("H1").setNumberFormat(FORMATS.DOLLARS);
+  }
+}
+
+/***
+ * ========================================================================================================================================
+ * Client statements
+ * ========================================================================================================================================
+ */
+class StatementSheet {
+  constructor(gateway) {
+    this.gateway = gateway;
+    this.columnCount = 5;
+    this.headerRow = 4;
+  }
+
+  build(clientName, records) {
+    const sheet = this.gateway.recreateSheet(SHEET_NAMES.STATEMENT_TEMP);
+    this.writeTitle(sheet, clientName);
+    this.writeHeader(sheet);
+    const footerRow = this.writeRecords(sheet, records);
+    this.writeOutstandingTotal(sheet, footerRow, records);
+    this.applyFinalStyling(sheet, footerRow);
+    return sheet;
+  }
+
+  writeTitle(sheet, clientName) {
+    sheet.getRange("A1").setValue(clientName).setFontWeight("bold").setFontSize(14);
+    sheet.getRange(1, 1, 1, this.columnCount).merge().setHorizontalAlignment("center");
+
+    sheet.getRange("A2").setValue("Report Date: " + SheetDates.format(new Date())).setFontColor(COLORS.STATEMENT_SUBTITLE);
+    sheet.getRange(2, 1, 1, this.columnCount).merge().setHorizontalAlignment("center");
+  }
+
+  writeHeader(sheet) {
+    sheet.getRange(this.headerRow, 1, 1, this.columnCount)
+    .setValues([["Invoice", "Amount", "Due Date", "Status", "Paid Date"]])
+    .setFontWeight("bold")
+    .setBackground(COLORS.STATEMENT_HEADER)
+    .setFontColor(COLORS.STATEMENT_HEADER_TEXT)
+    .setHorizontalAlignment("center");
+  }
+
+  writeRecords(sheet, records) {
+    const firstDataRow = this.headerRow + 1;
+    const rows = records.map(record => [
+      record.invoiceNumber,
+      record.total,
+      SheetDates.formatIfDate(record.dueDateCell),
+      record.status,
+      SheetDates.formatIfDate(record.paidDateCell),
+    ]);
+
+    if (rows.length > 0) {
+      sheet.getRange(firstDataRow, 1, rows.length, this.columnCount).setValues(rows).setHorizontalAlignment("center");
+      sheet.getRange(firstDataRow, 2, rows.length, 1).setNumberFormat(FORMATS.EUROS);
+    }
+    return firstDataRow + rows.length + 1;
+  }
+
+  writeOutstandingTotal(sheet, footerRow, records) {
+    const outstanding = records.filter(record => !record.isPaid).reduce((sum, record) => sum + record.total, 0);
+    sheet.getRange(footerRow, 1).setValue("Outstanding Amount:");
+    sheet.getRange(footerRow, 2).setValue(outstanding).setNumberFormat(FORMATS.EUROS);
+    sheet.getRange(footerRow, 1, 1, 2).setFontWeight("bold");
+    sheet.getRange(footerRow, 1, 1, this.columnCount).setBackground(COLORS.STATEMENT_FOOTER).setHorizontalAlignment("center");
+  }
+
+  applyFinalStyling(sheet, footerRow) {
+    const columnPadding = 40;
+    sheet.getDataRange().setFontSize(12);
+    sheet.getRange("A1").setFontSize(14);
+    sheet.getRange(footerRow, 1, 1, 2).setFontSize(12);
+
+    sheet.autoResizeColumns(1, this.columnCount);
+    for (let column = 1; column <= this.columnCount; column++) {
+      sheet.setColumnWidth(column, sheet.getColumnWidth(column) + columnPadding);
+    }
+  }
+}
+
+class StatementReportService {
+  constructor(context) {
+    this.gateway = context.gateway;
+    this.reconciliation = context.reconciliation;
+    this.folders = context.folders;
+    this.pdfExporter = context.pdfExporter;
+  }
+
+  generateFor(clientName) {
+    const records = this.reconciliation.findByClient(clientName);
+    if (records.length === 0) return null;
+
+    const sheet = new StatementSheet(this.gateway).build(clientName, records);
+    this.gateway.flush();
+
+    const folder = this.folders.forClientStatements(clientName);
+    const file = this.pdfExporter.saveStatement(sheet, folder, clientName);
+    this.gateway.deleteSheet(sheet);
+    return { folder, file };
+  }
+
+  generateForAll(clientNames) {
+    return clientNames
+    .map(clientName => this.generateFor(clientName))
+    .filter(statement => statement !== null)
+    .map(statement => statement.file);
+  }
+}
+
+/***
+ * ========================================================================================================================================
+ * Bank reconciliation
+ * ========================================================================================================================================
+ */
+class BankReconciliationService {
+  constructor(context) {
+    this.clients = context.clients;
+    this.reconciliation = context.reconciliation;
+    this.bankStatement = context.bankStatement;
+  }
+
+  matchTransactionsToPendingInvoices() {
+    const clients = this.clients.requireAll();
+    const pendingInvoices = this.reconciliation.findPending();
+    if (clients.length === 0 || pendingInvoices.length === 0) return;
+
+    const invoicesWithClient = BankReconciliationService.attachClients(pendingInvoices, clients);
+    const matchedInvoiceNumbers = new Set();
+
+    this.bankStatement.findAll()
+    .filter(transaction => transaction.description !== "")
+    .forEach(transaction => {
+      const fullMatch = invoicesWithClient.find(({ invoice, client }) =>
+          !matchedInvoiceNumbers.has(invoice.invoiceNumber)
+          && client.isMentionedIn(transaction.description)
+          && transaction.amount === invoice.total
+      );
+      if (fullMatch) {
+        matchedInvoiceNumbers.add(fullMatch.invoice.invoiceNumber);
+        this.bankStatement.markFullMatch(transaction, fullMatch.invoice);
+        return;
+      }
+
+      const clientMatch = invoicesWithClient.find(({ client }) => client.isMentionedIn(transaction.description));
+      if (clientMatch) {
+        this.bankStatement.markPartialMatch(transaction, clientMatch.invoice.client);
+      }
+    });
+  }
+
+  markMatchedInvoicesAsPaid() {
+    const paymentDatesByInvoiceNumber = new Map(
+        this.bankStatement.findAll()
+        .filter(transaction => transaction.invoiceNumber !== "")
+        .map(transaction => [transaction.invoiceNumber, transaction.paymentDate])
     );
-    return;
+    if (paymentDatesByInvoiceNumber.size === 0) return;
+
+    this.reconciliation.markPaid(paymentDatesByInvoiceNumber);
   }
 
-  const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
-      + '<p>Open this link on your phone and add it to your home screen:</p>'
-      + '<p><a href="' + escapeHtml(url) + '" target="_blank">' + escapeHtml(url) + '</a></p>'
-      + '</div>';
-  ui.showModalDialog(HtmlService.createHtmlOutput(html).setWidth(480).setHeight(180), "Mobile web app");
+  static attachClients(invoices, clients) {
+    const clientsByName = ClientRepository.indexByName(clients);
+    return invoices
+    .map(invoice => ({ invoice, client: clientsByName.get(invoice.client.toLowerCase()) }))
+    .filter(({ client }) => client !== undefined);
+  }
 }
 
 /***
  * ========================================================================================================================================
- * End mobile web app
+ * Client notifications (email drafts and WhatsApp)
  * ========================================================================================================================================
  */
+class ContactParser {
+  static emailPattern() {
+    return /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
+  }
+
+  static recipientEmails(contactDetails) {
+    const normalized = String(contactDetails || "").replace(/\uFF1B/g, ";");
+    const allEmails = ContactParser.allEmails(normalized);
+    const segments = normalized.split(";").map(segment => segment.trim()).filter(segment => segment !== "");
+    if (segments.length <= 1) {
+      return allEmails;
+    }
+
+    const preferredPerSegment = Text.uniqueIgnoringCase(
+        segments.map(ContactParser.preferredEmailIn).filter(email => email !== "")
+    );
+    if (preferredPerSegment.length === 0 || allEmails.length > preferredPerSegment.length) {
+      return allEmails;
+    }
+    return preferredPerSegment;
+  }
+
+  static allEmails(text) {
+    return Text.uniqueIgnoringCase(String(text || "").match(ContactParser.emailPattern()) || []);
+  }
+
+  static preferredEmailIn(segment) {
+    const emails = String(segment || "").match(ContactParser.emailPattern()) || [];
+    const irishEmail = emails.find(email => /\.ie$/i.test(email.split("@")[1] || ""));
+    return irishEmail || emails[0] || "";
+  }
+
+  static whatsAppPhone(contactDetails) {
+    const withoutLabels = String(contactDetails || "").replace(/\([A-Za-z][^)]*\)/g, " ");
+    const candidates = withoutLabels.match(/\+?\d[\d\s().-]{7,}\d/g) || [];
+
+    const longest = candidates
+    .map(candidate => ContactParser.toInternationalIrishNumber(candidate.replace(/\D/g, "")))
+    .filter(digits => digits.length >= 10)
+    .reduce((best, digits) => (digits.length > best.length ? digits : best), "");
+    return longest;
+  }
+
+  static toInternationalIrishNumber(digits) {
+    if (!digits) return "";
+
+    const withoutPrefix = digits.startsWith("00") ? digits.slice(2) : digits;
+    if (withoutPrefix.startsWith("353")) return withoutPrefix;
+    if (withoutPrefix.startsWith("0") && withoutPrefix.length >= 10 && withoutPrefix.length <= 11) {
+      return "353" + withoutPrefix.slice(1);
+    }
+    if (withoutPrefix.length === 9 && withoutPrefix.charAt(0) === "8") {
+      return "353" + withoutPrefix;
+    }
+    return withoutPrefix;
+  }
+}
+
+class InvoiceMessages {
+  static emailSubject(clientName, invoiceNumber, periodLabel) {
+    return "INVOICE - " + invoiceNumber + " - " + clientName + " - " + periodLabel;
+  }
+
+  static emailBody(clientName) {
+    return "Dear " + clientName + ",\n\n"
+        + "Please find your invoice and statement attached.\n\n"
+        + "Payment Details:\n\n"
+        + "ERNANDO REIS\n"
+        + "BANK: PERMANENT TSB\n"
+        + "SORT CODE:990658\n"
+        + "ACCOUNT N: 26297494\n"
+        + "IBAN: IE53IPBS99065826297494\n"
+        + "BIC: IPBSIE2D\n"
+        + "\n"
+        + "REVOLUT: @nnandoreis"
+        + "\n\n"
+        + "If you have any questions, please don't hesitate to reach out.\n\n"
+        + "Ernando Reis\n"
+        + "T/A WINDOW CLEANING OBAMA\n\n"
+        + "Dublin - Ireland\n"
+        + "+353873560790\n"
+        + "ernando.mabs2@gmail.com\n\n"
+        + "Best regards\n";
+  }
+
+  static whatsApp(clientName, periodLabel) {
+    return "Dear " + clientName + ",\n\n"
+        + "Please find your invoice and report for the " + periodLabel + ".\n\n"
+        + "If you have any questions, please don't hesitate to reach out.\n\n"
+        + "Best regards,\n"
+        + "Ernando Reis";
+  }
+
+  static whatsAppLink(phone, message) {
+    return "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
+  }
+}
+
+class InvoiceNotifier {
+  constructor(context) {
+    this.clients = context.clients;
+    this.statements = context.statements;
+  }
+
+  createEmailDrafts(invoices, periodLabel) {
+    const drafted = [];
+    this.withContactableClients(invoices, (invoice, client) => {
+      const statement = this.statements.generateFor(invoice.clientName);
+      const recipients = ContactParser.recipientEmails(client.contactDetails);
+      if (recipients.length === 0) return;
+
+      const attachments = [invoice.pdfFile, statement.file].map(file => file.getAs(MimeType.PDF));
+      const options = { attachments };
+      if (recipients.length > 1) {
+        options.cc = recipients.slice(1).join(",");
+      }
+      GmailApp.createDraft(recipients[0], InvoiceMessages.emailSubject(client.name, invoice.number, periodLabel), InvoiceMessages.emailBody(client.name), options);
+      drafted.push(client.name);
+    });
+    return drafted;
+  }
+
+  buildWhatsAppLinks(invoices, periodLabel) {
+    const links = [];
+    this.withContactableClients(invoices, (invoice, client) => {
+      const phone = ContactParser.whatsAppPhone(client.contactDetails);
+      if (!phone) return;
+      links.push({ name: client.name, url: InvoiceMessages.whatsAppLink(phone, InvoiceMessages.whatsApp(client.name, periodLabel)) });
+    });
+    return links;
+  }
+
+  withContactableClients(invoices, action) {
+    const clientsByName = ClientRepository.indexByName(this.clients.findAll());
+    invoices.forEach(invoice => {
+      const client = clientsByName.get(invoice.clientName.toLowerCase());
+      if (client && client.hasContactDetails) action(invoice, client);
+    });
+  }
+}
 
 /***
  * ========================================================================================================================================
- * Invoice form (shared by the desktop dialog and the mobile web app)
+ * Application wiring
  * ========================================================================================================================================
  */
-const INVOICE_DIALOG_WIDTH = 360;
-const INVOICE_DIALOG_HEIGHT = 640;
-
-function buildInvoiceClientOptions() {
-  return getClientsSilent()
-  .map(c => c.clientName)
-  .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
-  .map(name => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>')
-  .join("");
+class AppContext {
+  constructor() {
+    this.gateway = SpreadsheetGateway.active();
+    this.clients = new ClientRepository(this.gateway);
+    this.worksheet = new WorksheetRepository(this.gateway);
+    this.reconciliation = new ReconciliationRepository(this.gateway);
+    this.bankStatement = new BankStatementRepository(this.gateway);
+    this.folders = new InvoiceFolders(this.gateway);
+    this.pdfExporter = new PdfExporter(this.gateway);
+    this.weeklyTotals = new WeeklyTotalsReport(this.gateway, this.worksheet);
+    this.statements = new StatementReportService(this);
+    this.notifier = new InvoiceNotifier(this);
+    this.invoiceGeneration = new InvoiceGenerationService(this);
+    this.bankReconciliation = new BankReconciliationService(this);
+  }
 }
 
-function createFormFeedback(result) {
-  return {
-    alert: (message) => {
-      result.error = String(message);
-    },
-    showInvoiceResults: (folder, files, drafts, whatsappLinks) => {
-      result.folderUrl = folder.getUrl();
-      result.files = files.map(file => ({ name: file.getName(), url: file.getUrl() }));
-      result.drafts = drafts || [];
-      result.whatsappLinks = (whatsappLinks || []).map(link => ({ name: link.name, url: link.url }));
-    },
-  };
+class MenuAction {
+  static run(action) {
+    try {
+      return action(new AppContext());
+    } catch (err) {
+      if (err instanceof UserFacingError) {
+        SpreadsheetApp.getUi().alert(err.message);
+        return undefined;
+      }
+      throw err;
+    }
+  }
 }
 
-function generateInvoicesFromForm(client, fromDate, toDate, status, paymentDate) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(100)) {
-    logInvoiceDebug("form.lock.failed");
-    return { error: "Invoice generation already in progress." };
+/***
+ * ========================================================================================================================================
+ * Views
+ * ========================================================================================================================================
+ */
+class Html {
+  static clientOptions(clientNames) {
+    return clientNames
+    .map(name => '<option value="' + Text.escapeHtml(name) + '">' + Text.escapeHtml(name) + '</option>')
+    .join("");
   }
 
-  const result = {};
-  try {
-    logInvoiceDebug("form.generate.start", { client, fromDate, toDate, status, paymentDate });
-    generateInvoiceAndReport(client, fromDate, toDate, status, createFormFeedback(result), paymentDate);
-    logInvoiceDebug("form.generate.finish", { client, error: result.error || "" });
-  } catch (err) {
-    const message = err.message || String(err);
-    logInvoiceDebug("form.error", { message, stack: err.stack || "" });
-    return { error: message + (err.stack ? "\n\n" + err.stack : "") };
-  } finally {
-    lock.releaseLock();
+  static fileLink(file) {
+    return '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">📄 ' + file.getName() + '</a>';
   }
-
-  if (!result.error && !result.files) {
-    result.error = "No invoices were generated.";
-  }
-  return result;
 }
 
-function buildInvoiceFormHtml(options) {
-  const inDialog = Boolean(options && options.inDialog);
-  const heading = inDialog ? "" : `<h1>${escapeHtml(MOBILE_WEB_APP_TITLE)}</h1>`;
-  const closeButton = inDialog
-      ? '<button type="button" class="btn-secondary" onclick="google.script.host.close()">Close</button>'
-      : "";
+class InvoiceFormView {
+  static render({ inDialog, clientNames }) {
+    const heading = inDialog ? "" : `<h1>${Text.escapeHtml(APP.TITLE)}</h1>`;
+    const closeButton = inDialog
+        ? '<button type="button" class="btn-secondary" onclick="google.script.host.close()">Close</button>'
+        : "";
 
-  return `
+    return `
     <style>
       body { font-family: Arial, sans-serif; margin: 0; padding: 16px; background: #f5f5f5; color: #222; }
       body.dialog { padding: 4px; background: #fff; }
@@ -247,8 +1428,8 @@ function buildInvoiceFormHtml(options) {
       <label for="client">Client</label>
       <select id="client">
         <option value="">Select Client</option>
-        <option value="all">All Clients</option>
-        ${buildInvoiceClientOptions()}
+        <option value="${APP.ALL_CLIENTS}">All Clients</option>
+        ${Html.clientOptions(clientNames)}
       </select>
 
       <label for="fromDate">From Date</label>
@@ -259,8 +1440,8 @@ function buildInvoiceFormHtml(options) {
 
       <label for="status">Status</label>
       <select id="status">
-        <option value="Pending" selected>Pending</option>
-        <option value="Paid">Paid</option>
+        <option value="${STATUS.PENDING}" selected>${STATUS.PENDING}</option>
+        <option value="${STATUS.PAID}">${STATUS.PAID}</option>
       </select>
 
       <label for="paymentDate">Payment Date / Due date</label>
@@ -388,917 +1569,21 @@ function buildInvoiceFormHtml(options) {
       }
     </script>
   `;
-}
-
-function generateInvoicesPrompt() {
-  const html = HtmlService.createHtmlOutput(buildInvoiceFormHtml({ inDialog: true }))
-  .setWidth(INVOICE_DIALOG_WIDTH)
-  .setHeight(INVOICE_DIALOG_HEIGHT);
-
-  SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
-}
-
-/***
- * ========================================================================================================================================
- * End invoice form
- * ========================================================================================================================================
- */
-
-function showScriptInstallVersion() {
-  SpreadsheetApp.getUi().alert("Obama Finance", SCRIPT_INSTALL_VERSION, SpreadsheetApp.getUi().ButtonSet.OK);
-}
-
-function buildClientOptions() {
-  return getClients()
-  .slice()
-  .sort((a, b) => a.clientName.localeCompare(b.clientName, undefined, { sensitivity: "base" }))
-  .map(c => '<option value="' + c.clientName + '">' + c.clientName + '</option>')
-  .join("");
-}
-
-const SOURCE_SHEET_NAME = "worksheet";
-const TOTAL_REPORT_SHEET_NAME = "report";
-const STATUS_EXECUTED = "executed";
-const STATUS_SENT = "Sent";
-const STATUS_COL_INDEX = 5; // 1-based column index for Status
-
-const SCRIPT_INSTALL_VERSION = "2026.11.15-unified-invoice-form";
-
-const COL = {
-  CLIENT: 0,
-  PAYMENT_FREQUENCY: 1,
-  DESCRIPTION: 2,
-  PRICE: 3,
-  STATUS: 4,
-  EXECUTION_DATE: 5,
-};
-
-function formatPeriod(fromDate, toDate) {
-  const tz = Session.getScriptTimeZone();
-  const fromStr = Utilities.formatDate(fromDate, tz, "dd/MM/yyyy");
-  const toStr = Utilities.formatDate(toDate, tz, "dd/MM/yyyy");
-  if (fromStr === toStr) {
-    return "EXECUTION DATE: " + fromStr;
-  }
-  return "PERIOD:" + fromStr + " – " + toStr;
-}
-
-/**
- * Checks if there are existing invoices for the same clients and period in the reconciliation sheet.
- * @param grouped
- * @param fromDate
- * @param toDate
- * @returns {boolean}
- */
-function checkExistingInvoices(grouped, fromDate, toDate, feedback) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const reconSheet = getSheetByNameCaseInsensitive(ss, RECONCILIATION_SHEET_NAME);
-  if (!reconSheet) return false;
-
-  const data = reconSheet.getDataRange().getValues();
-  const periodStr = formatPeriod(fromDate, toDate);
-  const clientNames = new Set(Object.keys(grouped).map(c => c.toLowerCase()));
-
-  const duplicates = [];
-  for (let i = 1; i < data.length; i++) {
-    const client = String(data[i][RECONCILIATION_COL.CLIENT]).trim();
-    const period = String(data[i][RECONCILIATION_COL.PERIOD]).trim();
-
-    if (clientNames.has(client.toLowerCase()) && period === periodStr) {
-      duplicates.push(client);
-    }
   }
 
-  if (duplicates.length === 0) return false;
-
-  const uniqueClients = [...new Set(duplicates)];
-  logInvoiceDebug("duplicateCheck.blocked", { period: periodStr, clients: uniqueClients });
-  userAlert(
-      feedback,
-      "Invoices already exist for the following clients in period " + periodStr + ":\n\n" +
-      uniqueClients.join("\n")
-  );
-  return true;
-}
-
-/**
- * Main function to generate invoices from executed worksheet rows for the selected client and date range.
- * It groups rows, updates the status to "Sent", and triggers invoice PDF generation.
- */
-function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoiceStatus, feedback, paymentDateStr) {
-  logInvoiceDebug("pipeline.start", {
-    selectedClient,
-    fromDateStr,
-    toDateStr,
-    invoiceStatus,
-    paymentDateStr,
-    hasFeedback: Boolean(feedback),
-  });
-
-  const fromDate = new Date(fromDateStr + "T00:00:00");
-  const toDate = new Date(toDateStr + "T23:59:59");
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const source = getSheetByNameCaseInsensitive(ss, SOURCE_SHEET_NAME);
-  if (!source) {
-    logInvoiceDebug("pipeline.exit", { reason: "source_sheet_missing", sheet: SOURCE_SHEET_NAME });
-    userAlert(feedback, `Sheet "${SOURCE_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const data = source.getDataRange().getValues();
-  const rows = data.slice(1);
-  const filterAllClients = selectedClient === "all";
-
-  const executedRows = rows.filter((r) => {
-    const statusMatch = String(r[COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
-    const clientMatch = filterAllClients || String(r[COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
-
-    if (!statusMatch || !clientMatch) return false;
-
-    const execDate = parseSheetDate(r[COL.EXECUTION_DATE]);
-    if (!execDate) return false;
-    return execDate >= fromDate && execDate <= toDate;
-  });
-
-  logInvoiceDebug("pipeline.rows", {
-    totalRows: rows.length,
-    executedRows: executedRows.length,
-    clients: [...new Set(executedRows.map(r => String(r[COL.CLIENT]).trim()))],
-  });
-
-  if (executedRows.length === 0) {
-    const periodMsg = ` within period ${fromDate.toLocaleDateString()} – ${toDate.toLocaleDateString()}`;
-    const clientMsg = filterAllClients ? "" : ` for client "${selectedClient}"`;
-    logInvoiceDebug("pipeline.exit", { reason: "no_executed_rows", selectedClient, fromDateStr, toDateStr });
-    userAlert(feedback, `No executed records found${clientMsg}${periodMsg}.`);
-    return;
-  }
-
-  const groupedByClient = groupByClient(executedRows);
-  if (checkExistingInvoices(groupedByClient, fromDate, toDate, feedback)) {
-    logInvoiceDebug("pipeline.exit", { reason: "duplicate_invoices", clients: Object.keys(groupedByClient) });
-    return;
-  }
-  const clientInvoiceData = getClientInvoiceData(groupedByClient);
-  const periodStr = formatPeriod(fromDate, toDate);
-  const saveResult = generateAndSaveInvoices(clientInvoiceData, periodStr, invoiceStatus, feedback, paymentDateStr);
-  if (!saveResult) {
-    logInvoiceDebug("pipeline.exit", { reason: "save_failed" });
-    return;
-  }
-
-  const {rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers} = saveResult;
-  logInvoiceDebug("pipeline.saved", {
-    folderUrl: rootFolder.getUrl(),
-    generatedFileCount: generatedFiles.length,
-    generatedFiles: generatedFiles.map(f => ({ name: f.getName(), id: f.getId(), url: f.getUrl(), size: f.getSize() })),
-    invoiceNumbers: clientInvoiceNumbers,
-  });
-
-  const sentCount = updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
-  logInvoiceDebug("pipeline.statusUpdated", { sentCount });
-
-  refreshWeeklyTotalsSheet(feedback);
-
-  const clientEmailMap = buildClientEmailMap();
-  const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, periodStr, clientEmailMap);
-  const whatsappLinks = buildWhatsAppLinksForClients(clientInvoiceFiles, periodStr, clientEmailMap);
-  logInvoiceDebug("pipeline.complete", { draftCount: drafts.length, whatsappCount: whatsappLinks.length });
-  showInvoiceResults(rootFolder, generatedFiles, drafts, whatsappLinks, feedback);
-}
-
-/**
- * Groups the executed rows by client and description, calculating total price and units for each combination.
- * @param rows
- * @returns {Object}
- */
-function groupByClient(rows) {
-  const clients = {};
-
-  for (const row of rows) {
-    const client = String(row[COL.CLIENT]).trim();
-    const description = String(row[COL.DESCRIPTION]).trim();
-    const price = Number(row[COL.PRICE]) || 0;
-
-    if (!clients[client]) {
-      clients[client] = {};
-    }
-
-    if (!clients[client][description]) {
-      clients[client][description] = { price, units: 0 };
-    }
-
-    clients[client][description].units += 1;
-  }
-
-  return clients;
-}
-
-function getClientInvoiceData(groupedByClient) {
-  const clients = {};
-  for (const [client, itemsByDesc] of Object.entries(groupedByClient)) {
-    const items = [];
-    let total = 0;
-    for (const [description, { units, price }] of Object.entries(itemsByDesc)) {
-      const lineTotal = units * price;
-      total += lineTotal;
-      items.push({ description, units, price, total: lineTotal });
-    }
-    clients[client] = { items, total };
-  }
-  return clients;
-}
-
-/**
- * Updates the status of the executed records to "Sent" in the source sheet after generating the invoices.
- * It matches records based on client, execution date, and current status.
- */
-function updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate) {
-  const filterAllClients = selectedClient === "all";
-  let sentCount = 0;
-
-  for (let i = 1; i < data.length; i++) {
-    const statusMatch = String(data[i][COL.STATUS]).trim().toLowerCase() === STATUS_EXECUTED;
-    const clientMatch = filterAllClients || String(data[i][COL.CLIENT]).trim().toLowerCase() === selectedClient.trim().toLowerCase();
-    const execDate = parseSheetDate(data[i][COL.EXECUTION_DATE]);
-    const dateMatch = execDate && execDate >= fromDate && execDate <= toDate;
-
-    if (statusMatch && clientMatch && dateMatch) {
-      source.getRange(i + 1, STATUS_COL_INDEX).setValue(STATUS_SENT);
-      sentCount += 1;
-    }
-  }
-
-  return sentCount;
-}
-
-function thursdayOfWeekContaining(date) {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const isoDow = d.getDay() === 0 ? 7 : d.getDay();
-  d.setDate(d.getDate() + 4 - isoDow);
-  return d;
-}
-
-function isoWeekYearNumberAndBounds(date) {
-  const th = thursdayOfWeekContaining(date);
-  const isoYear = th.getFullYear();
-  const weekOneThursday = thursdayOfWeekContaining(new Date(isoYear, 0, 4));
-  const week = 1 + Math.floor((th - weekOneThursday) / 86400000 / 7);
-  const monday = new Date(th.getFullYear(), th.getMonth(), th.getDate() - 3);
-  const sunday = new Date(th.getFullYear(), th.getMonth(), th.getDate() + 3);
-  return { isoYear, week, monday, sunday };
-}
-
-function writeReportInvoiceTotalsSummary(sheet) {
-  const recon = RECONCILIATION_SHEET_NAME;
-  const statusRange = "'" + recon + "'!F2:F";
-  const totalRange = "'" + recon + "'!D2:D";
-
-  sheet.getRange("E1").setValue("Total pending").setFontWeight("bold");
-  sheet.getRange("G1").setValue("Total paid").setFontWeight("bold");
-  sheet.getRange("F1").setFormula("=SUMIF(" + statusRange + ', "Pending", ' + totalRange + ")");
-  sheet.getRange("H1").setFormula("=SUMIF(" + statusRange + ', "Paid", ' + totalRange + ")");
-  sheet.getRange("F1").setNumberFormat("$#,##0.00");
-  sheet.getRange("H1").setNumberFormat("$#,##0.00");
-}
-
-function refreshWeeklyTotalsSheet(feedback) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const source = getSheetByNameCaseInsensitive(ss, SOURCE_SHEET_NAME);
-  if (!source) {
-    userAlert(feedback, `Sheet "${SOURCE_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const tz = Session.getScriptTimeZone();
-  const data = source.getDataRange().getValues();
-  const rows = data.slice(1);
-  const byKey = {};
-
-  for (const row of rows) {
-    const execDate = row[COL.EXECUTION_DATE];
-    if (!(execDate instanceof Date) || isNaN(execDate.getTime())) continue;
-
-    const { isoYear, week, monday, sunday } = isoWeekYearNumberAndBounds(execDate);
-    const key = isoYear + "-W" + String(week).padStart(2, "0");
-    if (!byKey[key]) {
-      byKey[key] = {
-        sortKey: isoYear * 100 + week,
-        weekLabel: isoYear + "-W" + String(week).padStart(2, "0"),
-        periodLabel:
-            Utilities.formatDate(monday, tz, "dd/MM/yyyy") + " – " + Utilities.formatDate(sunday, tz, "dd/MM/yyyy"),
-        total: 0,
-      };
-    }
-    byKey[key].total += Number(row[COL.PRICE]) || 0;
-  }
-
-  const entries = Object.keys(byKey)
-  .map(k => byKey[k])
-  .sort((a, b) => a.sortKey - b.sortKey);
-
-  let dest = getSheetByNameCaseInsensitive(ss, TOTAL_REPORT_SHEET_NAME);
-  if (!dest) {
-    dest = ss.insertSheet(TOTAL_REPORT_SHEET_NAME);
-  } else {
-    dest.clearContents();
-  }
-
-  const headers = ["Week of the year", "Date from – Date to", "Total"];
-  dest.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
-  dest.setFrozenRows(1);
-
-  if (entries.length > 0) {
-    const body = entries.map(e => [e.weekLabel, e.periodLabel, e.total]);
-    dest.getRange(2, 1, body.length, headers.length).setValues(body);
-    dest.getRange(2, 3, body.length, 1).setNumberFormat("$#,##0.00");
-  }
-
-  writeReportInvoiceTotalsSummary(dest);
-  dest.autoResizeColumns(1, headers.length);
-  dest.autoResizeColumns(5, 4);
-}
-
-
-
-/***
- * ========================================================================================================================================
- * Invoice generation
- * ========================================================================================================================================
- */
-const TEMPLATE_SHEET_NAME = "invoice-template";
-const INVOICE_FOLDER_NAME = "Invoices";
-const RECONCILIATION_SHEET_NAME = "invoice-reconciliation";
-
-/**
- * Generates invoices from in-memory client line items, saves PDFs in Google Drive, and updates the reconciliation sheet.
- */
-function generateAndSaveInvoices(invoiceData, periodStr, invoiceStatus, feedback, paymentDateStr) {
-  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const templateSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, TEMPLATE_SHEET_NAME);
-
-  if (!templateSheet) {
-    userAlert(feedback, `Sheet "${TEMPLATE_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const clientNames = Object.keys(invoiceData);
-
-  if (clientNames.length === 0) {
-    userAlert(feedback, "No client data to invoice.");
-    return;
-  }
-
-  const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
-  const generatedFiles = [];
-  const clientInvoiceFiles = {};
-  const clientInvoiceNumbers = {};
-  const invoiceRecords = [];
-
-  const dueDate = resolveInvoiceDueDate(invoiceStatus, paymentDateStr);
-
-  logInvoiceDebug("save.start", {
-    clientCount: clientNames.length,
-    clients: clientNames,
-    period: periodStr,
-    rootFolderUrl: rootFolder.getUrl(),
-  });
-
-  for (const clientName of clientNames) {
-    const clientData = invoiceData[clientName];
-    const clientFolder = getOrCreateSubFolder(rootFolder, clientName);
-    let invoiceSheet = null;
-
-    logInvoiceDebug("save.client.start", {
-      client: clientName,
-      itemCount: clientData.items.length,
-      total: clientData.total,
-      clientFolderUrl: clientFolder.getUrl(),
-    });
-
-    try {
-      const created = createInvoiceFromTemplate(activeSpreadsheet, templateSheet, clientName, clientData, periodStr, dueDate, invoiceStatus);
-      invoiceSheet = created.sheet;
-      const invoiceNumber = created.invoiceNumber;
-      const invoiceDueDate = created.dueDate;
-      logInvoiceDebug("save.client.templateReady", {
-        client: clientName,
-        invoiceNumber,
-        sheetName: invoiceSheet.getName(),
-        sheetId: invoiceSheet.getSheetId(),
-      });
-      SpreadsheetApp.flush();
-
-      const file = exportInvoiceSheetAsPdf(activeSpreadsheet, invoiceSheet, clientFolder, clientName, invoiceNumber);
-      generatedFiles.push(file);
-      clientInvoiceFiles[clientName] = file;
-      clientInvoiceNumbers[clientName] = invoiceNumber;
-
-      invoiceRecords.push({
-        client: clientName,
-        invoiceNumber: invoiceNumber,
-        total: clientData.total,
-        dueDate: invoiceDueDate,
-      });
-
-      logInvoiceDebug("save.client.pdfSaved", {
-        client: clientName,
-        invoiceNumber,
-        fileName: file.getName(),
-        fileId: file.getId(),
-        fileUrl: file.getUrl(),
-        fileSize: file.getSize(),
-      });
-    } catch (err) {
-      logInvoiceDebug("save.client.error", {
-        client: clientName,
-        message: err.message || String(err),
-        stack: err.stack || "",
-      });
-      throw err;
-    } finally {
-      if (invoiceSheet) {
-        const tempSheetName = invoiceSheet.getName();
-        activeSpreadsheet.deleteSheet(invoiceSheet);
-        SpreadsheetApp.flush();
-        logInvoiceDebug("save.client.tempSheetDeleted", { client: clientName, sheetName: tempSheetName });
-      }
-    }
-  }
-
-  updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, periodStr, invoiceStatus);
-  logInvoiceDebug("save.reconciliationUpdated", {
-    recordCount: invoiceRecords.length,
-    records: invoiceRecords.map(r => ({ client: r.client, invoiceNumber: r.invoiceNumber, total: r.total })),
-  });
-  return { rootFolder, generatedFiles, clientInvoiceFiles, clientInvoiceNumbers };
-}
-
-function resolveInvoiceDueDate(invoiceStatus, paymentDateStr) {
-  if (paymentDateStr) {
-    const parsed = parseSheetDate(paymentDateStr) || new Date(paymentDateStr + "T00:00:00");
-    if (!isNaN(parsed.getTime())) {
-      return parsed;
-    }
-  }
-
-  return new Date();
-}
-
-function formatInvoiceDueDateLabel(invoiceStatus, dueDate) {
-  const tz = Session.getScriptTimeZone();
-  const formattedDate = Utilities.formatDate(dueDate, tz, "dd/MM/yyyy");
-  const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
-  return isPaid ? "PAID ON: " + formattedDate : "DUE DATE: " + formattedDate;
-}
-
-/**
- * Creates a new invoice sheet by copying the template, replacing placeholders with client data, and populating line items.
- * It generates a unique invoice number based on the current date and a random suffix.
- */
-function deleteSheetsByNameCaseInsensitive(ss, sheetName) {
-  const targetName = sheetName.toLowerCase();
-  ss.getSheets()
-  .filter(sheet => sheet.getName().toLowerCase() === targetName)
-  .forEach(sheet => ss.deleteSheet(sheet));
-}
-
-function createInvoiceFromTemplate(ss, templateSheet, clientName, clientData, period, dueDate, invoiceStatus) {
-  const sheetName = sanitizeSheetName(`Invoice-${clientName}`);
-  deleteSheetsByNameCaseInsensitive(ss, sheetName);
-  SpreadsheetApp.flush();
-
-  const invoiceSheet = templateSheet.copyTo(ss);
-  invoiceSheet.setName(`__invoice_${Utilities.getUuid().slice(0, 8)}`);
-  SpreadsheetApp.flush();
-  deleteSheetsByNameCaseInsensitive(ss, sheetName);
-  SpreadsheetApp.flush();
-  invoiceSheet.setName(sheetName);
-
-  const now = new Date();
-  const tz = Session.getScriptTimeZone();
-  const invoiceNumber = Utilities.formatDate(now, tz, "yyyyMMdd") + String(Math.floor(Math.random() * 100) + 1);
-
-  invoiceSheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(clientName);
-  invoiceSheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(formatInvoiceDueDateLabel(invoiceStatus, dueDate));
-  invoiceSheet.createTextFinder("{{INVOICE_NUMBER}}").replaceAllWith(invoiceNumber);
-  invoiceSheet.createTextFinder("{{PERIOD}}").replaceAllWith(period || "");
-
-  populateInvoiceLineItems(invoiceSheet, clientData);
-
-  return { sheet: invoiceSheet, invoiceNumber, dueDate };
-}
-
-/**
- * Finds the header row, total due row, and column mappings in the invoice sheet to determine where to populate line items and total due amount.
- * It looks for specific keywords in the cells to identify the structure of the invoice template.
- */
-function findTableBoundaries(sheet) {
-  const data = sheet.getDataRange().getValues();
-  let headerRow = -1;
-  let totalDueRow = -1;
-  const colMap = {};
-
-  for (let i = 0; i < data.length; i++) {
-    const cellTexts = data[i].map(c => String(c).trim().toUpperCase());
-
-    if (headerRow === -1 && (cellTexts.includes("ITEM"))) {
-      headerRow = i + 1;
-      for (let c = 0; c < cellTexts.length; c++) {
-        if (cellTexts[c] === "ITEM") colMap.item = c + 1;
-        if (cellTexts[c] === "JOB DESCRIPTION") colMap.description = c + 1;
-        if (cellTexts[c] === "UNITS") colMap.units = c + 1;
-        if (cellTexts[c] === "PRICE") colMap.price = c + 1;
-        if (cellTexts[c] === "TOTAL") colMap.total = c + 1;
-      }
-    }
-
-    if (cellTexts.some(c => c.includes("TOTAL DUE"))) {
-      totalDueRow = i + 1;
-    }
-  }
-
-  return { headerRow, totalDueRow, colMap };
-}
-
-/** Populates the invoice sheet with line items for the client. It adjusts the number of rows as needed and fills in the item details based on the column mappings.
- * It also updates the total due amount at the bottom of the invoice.
- */
-function populateInvoiceLineItems(sheet, clientData) {
-  const { headerRow, totalDueRow, colMap } = findTableBoundaries(sheet);
-  if (headerRow === -1 || totalDueRow === -1) {
-    logInvoiceDebug("template.lineItemsSkipped", {
-      sheetName: sheet.getName(),
-      headerRow,
-      totalDueRow,
-      itemCount: clientData.items.length,
-    });
-    return;
-  }
-
-  const itemStartRow = headerRow + 1;
-  const availableRows = totalDueRow - itemStartRow;
-  const neededRows = clientData.items.length + 1;
-
-  if (neededRows > availableRows) {
-    sheet.insertRowsAfter(itemStartRow, neededRows - availableRows);
-  } else if (neededRows < availableRows) {
-    sheet.deleteRows(itemStartRow + neededRows, availableRows - neededRows);
-  }
-
-  for (let i = 0; i < clientData.items.length; i++) {
-    const item = clientData.items[i];
-    const row = itemStartRow + i;
-
-    if (colMap.item) sheet.getRange(row, colMap.item).setValue(i + 1);
-    if (colMap.description) sheet.getRange(row, colMap.description).setValue(item.description);
-    if (colMap.units) sheet.getRange(row, colMap.units).setValue(item.units);
-    if (colMap.price) sheet.getRange(row, colMap.price).setValue(item.price);
-    if (colMap.total) sheet.getRange(row, colMap.total).setValue(item.total);
-  }
-
-  updateInvoiceTotalDue(sheet, colMap, clientData.total);
-}
-
-function updateInvoiceTotalDue(sheet, colMap, totalValue) {
-  const data = sheet.getDataRange().getValues();
-  for (let i = 0; i < data.length; i++) {
-    const cellTexts = data[i].map(c => String(c).trim().toUpperCase());
-    if (cellTexts.some(c => c.includes("TOTAL DUE"))) {
-      if (colMap.total) {
-        sheet.getRange(i + 1, colMap.total).setValue(totalValue);
-      }
-      break;
-    }
-  }
-}
-
-function updateInvoiceHistorySheet(activeSpreadsheet, invoiceRecords, period, invoiceStatus) {
-  let reconSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, RECONCILIATION_SHEET_NAME);
-  const tz = Session.getScriptTimeZone();
-
-  if (!reconSheet) {
-    reconSheet = activeSpreadsheet.insertSheet(RECONCILIATION_SHEET_NAME);
-    const headers = ["Client", "Invoice Number", "Period", "Total", "Due Date", "Status", "Paid Date"];
-    reconSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
-    reconSheet.setFrozenRows(1);
-  }
-
-  const isPaid = String(invoiceStatus).trim().toLowerCase() === STATUS_PAID.toLowerCase();
-
-  const newRows = invoiceRecords.map(record => [
-    record.client,
-    record.invoiceNumber,
-    period,
-    record.total,
-    Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy"),
-    invoiceStatus,
-    isPaid ? Utilities.formatDate(record.dueDate, tz, "dd/MM/yyyy") : "",
-  ]);
-
-  const lastRow = Math.max(reconSheet.getLastRow(), 1);
-  reconSheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
-}
-
-function exportInvoiceSheetAsPdf(activeSpreadsheet, sheet, folder, clientName, fileSuffix, filePrefix, replaceExisting) {
-  const url = "https://docs.google.com/spreadsheets/d/" + activeSpreadsheet.getId() + "/export?" +
-      "format=pdf&gid=" + sheet.getSheetId() +
-      "&size=A4&portrait=true&fitw=true&gridlines=false" +
-      "&printtitle=false&sheetnames=false&pagenum=UNDEFINED&fzr=false";
-
-  logInvoiceDebug("pdf.export.start", {
-    client: clientName,
-    sheetName: sheet.getName(),
-    sheetId: sheet.getSheetId(),
-    folderName: folder.getName(),
-    folderUrl: folder.getUrl(),
-    fileSuffix,
-  });
-
-  const response = UrlFetchApp.fetch(url, {
-    headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() },
-    muteHttpExceptions: true,
-  });
-
-  const statusCode = response.getResponseCode();
-  const blob = response.getBlob();
-  const blobBytes = blob.getBytes().length;
-  const contentType = blob.getContentType();
-
-  logInvoiceDebug("pdf.export.response", {
-    client: clientName,
-    statusCode,
-    contentType,
-    blobBytes,
-  });
-
-  if (statusCode !== 200) {
-    const preview = blob.getDataAsString().slice(0, 200);
-    logInvoiceDebug("pdf.export.failed", { client: clientName, statusCode, preview });
-    throw new Error("PDF export failed for " + clientName + " (HTTP " + statusCode + ").");
-  }
-
-  if (blobBytes < 500) {
-    logInvoiceDebug("pdf.export.tooSmall", { client: clientName, blobBytes });
-    throw new Error("PDF export for " + clientName + " returned an empty file (" + blobBytes + " bytes).");
-  }
-
-  const prefix = filePrefix || "Invoice";
-  const sanitizedClient = sanitizeSheetName(clientName);
-  const fileName = replaceExisting
-      ? prefix + "_" + sanitizedClient + ".pdf"
-      : prefix + "_" + sanitizedClient + "_" + fileSuffix + ".pdf";
-  blob.setName(fileName);
-
-  if (replaceExisting) {
-    const existing = folder.getFilesByName(fileName);
-    while (existing.hasNext()) {
-      existing.next().setTrashed(true);
-    }
-  }
-
-  const file = folder.createFile(blob);
-  logInvoiceDebug("pdf.export.saved", {
-    client: clientName,
-    fileName: file.getName(),
-    fileId: file.getId(),
-    fileUrl: file.getUrl(),
-    fileSize: file.getSize(),
-  });
-  return file;
-}
-
-function getOrCreateInvoiceFolder(ss) {
-  const parents = DriveApp.getFileById(ss.getId()).getParents();
-  const parentFolder = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
-  const subFolders = parentFolder.getFoldersByName(INVOICE_FOLDER_NAME);
-
-  if (subFolders.hasNext()) return subFolders.next();
-  return parentFolder.createFolder(INVOICE_FOLDER_NAME);
-}
-
-function getOrCreateSubFolder(parentFolder, folderName) {
-  const sanitized = sanitizeSheetName(folderName);
-  const existing = parentFolder.getFoldersByName(sanitized);
-
-  if (existing.hasNext()) return existing.next();
-  return parentFolder.createFolder(sanitized);
-}
-
-function showInvoiceResults(folder, files, drafts, whatsappLinks, feedback) {
-  feedback.showInvoiceResults(folder, files, drafts, whatsappLinks);
-}
-
-function sanitizeSheetName(name) {
-  return name.replace(/[\\\/\?\*\[\]]/g, "_").substring(0, 100);
-}
-
-
-/***
- * =======================================================================================
- * Reconciliation
- * =======================================================================================
- */
-
-const CLIENTS_SHEET_NAME = "Clients";
-
-const CLIENTS_COL = {
-  CLIENT_NAME: 0,
-  PAYMENT_IDENTIFICATION: 1,
-  CONTACT_EMAIL: 2,
-};
-
-const BANK_STATEMENT_SHEET_NAME = "bank-statement";
-
-const BANK_STATEMENT_COL = {
-  DATE: 0,
-  DESCRIPTION: 1,
-  AMOUNT: 2,
-  INVOICE_NUMBER: 3,
-  CLIENT: 4,
-};
-
-
-const STATUS_PENDING = "pending";
-const STATUS_PAID = "Paid";
-
-const RECONCILIATION_COL = {
-  CLIENT: 0,
-  INVOICE_NUMBER: 1,
-  PERIOD: 2,
-  TOTAL: 3,
-  DUE_DATE: 4,
-  STATUS: 5,
-  DATE: 6,
-};
-
-const COLOR_FULL_MATCH = "#b6d7a8";
-const COLOR_PARTIAL_MATCH = "#ffe599";
-
-function getClients() {
-  const clients = getClientsSilent();
-  if (clients.length === 0 && !getSheetByNameCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), CLIENTS_SHEET_NAME)) {
-    SpreadsheetApp.getUi().alert(`Sheet "${CLIENTS_SHEET_NAME}" not found.`);
-  }
-  return clients;
-}
-
-function getPendingInvoices() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = getSheetByNameCaseInsensitive(ss, RECONCILIATION_SHEET_NAME);
-
-  if (!sheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
-    return [];
-  }
-
-  const data = sheet.getDataRange().getValues();
-  const rows = data.slice(1);
-
-  return rows
-  .filter(row => String(row[RECONCILIATION_COL.STATUS]).trim().toLowerCase() === STATUS_PENDING)
-  .map(row => ({
-    client: String(row[RECONCILIATION_COL.CLIENT]).trim(),
-    invoiceNumber: String(row[RECONCILIATION_COL.INVOICE_NUMBER]).trim(),
-    total: Number(row[RECONCILIATION_COL.TOTAL]) || 0,
-    dueDate: row[RECONCILIATION_COL.DUE_DATE],
-    status: String(row[RECONCILIATION_COL.STATUS]).trim(),
-  }));
-}
-
-/**
- * Updates the bank statement sheet by matching transactions with pending invoices based on payment identification and amount.
- */
-function updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet) {
-  const totalCols = Object.keys(BANK_STATEMENT_COL).length;
-  const matchedInvoices = new Set();
-
-  for (let i = 1; i < bankData.length; i++) {
-    const description = String(bankData[i][BANK_STATEMENT_COL.DESCRIPTION]).trim();
-    const amount = Number(bankData[i][BANK_STATEMENT_COL.AMOUNT]) || 0;
-
-    if (!description) continue;
-
-    const fullMatch = invoicesWithPaymentId.find(inv =>
-        !matchedInvoices.has(inv.invoiceNumber) &&
-        inv.paymentIdentification &&
-        description.toLowerCase().includes(inv.paymentIdentification.toLowerCase()) &&
-        amount === inv.total
-    );
-
-    if (fullMatch) {
-      matchedInvoices.add(fullMatch.invoiceNumber);
-      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.INVOICE_NUMBER + 1).setValue(fullMatch.invoiceNumber);
-      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.CLIENT + 1).setValue(fullMatch.client);
-      bankSheet.getRange(i + 1, 1, 1, totalCols).setBackground(COLOR_FULL_MATCH);
-      continue;
-    }
-
-
-    const descriptionMatch = invoicesWithPaymentId.find(inv =>
-        inv.paymentIdentification &&
-        description.toLowerCase().includes(inv.paymentIdentification.toLowerCase())
-    );
-
-    if (descriptionMatch) {
-      bankSheet.getRange(i + 1, BANK_STATEMENT_COL.CLIENT + 1).setValue(descriptionMatch.client);
-      bankSheet.getRange(i + 1, 1, 1, totalCols).setBackground(COLOR_PARTIAL_MATCH);
-    }
-  }
-}
-
-/**
- * Main function to update bank statements by matching transactions with pending invoices and marking them accordingly in the bank statement sheet.
- * It retrieves clients and pending invoices, enriches the bank statement sheet with payment identification, and applies color coding for matches.
- */
-function updateBankStatements() {
-  const clients = getClients();
-  const invoices = getPendingInvoices();
-
-  if (clients.length === 0 || invoices.length === 0) return;
-
-  const clientByName = {};
-  for (const client of clients) {
-    clientByName[client.clientName.toLowerCase()] = client;
-  }
-
-  const invoicesWithPaymentId = invoices.map(invoice => {
-    const client = clientByName[invoice.client.toLowerCase()];
+  static toClientResult(result) {
     return {
-      ...invoice,
-      paymentIdentification: client ? client.paymentIdentification : "",
+      folderUrl: result.folder.getUrl(),
+      files: result.files.map(file => ({ name: file.getName(), url: file.getUrl() })),
+      drafts: result.drafts,
+      whatsappLinks: result.whatsappLinks,
     };
-  });
-
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const bankSheet = getSheetByNameCaseInsensitive(ss, BANK_STATEMENT_SHEET_NAME);
-
-  if (!bankSheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${BANK_STATEMENT_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const bankData = bankSheet.getDataRange().getValues();
-
-  updateStatementWithInvoice(bankData, invoicesWithPaymentId, bankSheet);
-}
-
-
-
-function updatePaidInvoices() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const bankSheet = getSheetByNameCaseInsensitive(ss, BANK_STATEMENT_SHEET_NAME);
-
-  if (!bankSheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${BANK_STATEMENT_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const bankData = bankSheet.getDataRange().getValues();
-  const paidInvoiceNumbers = new Set();
-  const invoicesPayment = new Map()
-
-  for (let i = 1; i < bankData.length; i++) {
-    const invoiceNumber = String(bankData[i][BANK_STATEMENT_COL.INVOICE_NUMBER]).trim();
-    const payDate = String(bankData[i][BANK_STATEMENT_COL.DATE]).trim();
-    if (invoiceNumber) {
-      paidInvoiceNumbers.add(invoiceNumber);
-      invoicesPayment.set(invoiceNumber, payDate)
-    }
-  }
-
-  if (paidInvoiceNumbers.size === 0) return;
-
-  const reconSheet = getSheetByNameCaseInsensitive(ss, RECONCILIATION_SHEET_NAME);
-
-  if (!reconSheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  const reconData = reconSheet.getDataRange().getValues();
-
-  for (let i = 1; i < reconData.length; i++) {
-    const invoiceNumber = String(reconData[i][RECONCILIATION_COL.INVOICE_NUMBER]).trim();
-    const status = String(reconData[i][RECONCILIATION_COL.STATUS]).trim().toLowerCase();
-
-    if (status === STATUS_PENDING && paidInvoiceNumbers.has(invoiceNumber)) {
-      reconSheet.getRange(i + 1, RECONCILIATION_COL.STATUS + 1).setValue(STATUS_PAID);
-      reconSheet.getRange(i + 1, RECONCILIATION_COL.DATE + 1).setValue(invoicesPayment.get(invoiceNumber));
-    }
   }
 }
 
-
-/***
- * =======================================================================================
- * Invoice Report
- * =======================================================================================
- */
-
-function generateInvoiceReport() {
-  const clientOptions = buildClientOptions();
-  const html = HtmlService.createHtmlOutput(`
+class StatementFormView {
+  static render(clientNames) {
+    return `
     <style>
       body { font-family: Arial, sans-serif; padding: 16px; }
       label { display: block; margin-bottom: 4px; font-weight: bold; font-size: 13px; }
@@ -1313,8 +1598,8 @@ function generateInvoiceReport() {
     <label for="client">Client</label>
     <select id="client">
       <option value="">Select Client</option>
-      <option value="all">All Clients</option>
-      ${clientOptions}
+      <option value="${APP.ALL_CLIENTS}">All Clients</option>
+      ${Html.clientOptions(clientNames)}
     </select>
 
     <div id="error"></div>
@@ -1346,432 +1631,169 @@ function generateInvoiceReport() {
           .processInvoiceReport(client);
       }
     </script>
-  `)
-  .setWidth(320)
-  .setHeight(200);
-
-  SpreadsheetApp.getUi().showModalDialog(html, "Invoice Report");
+  `;
+  }
 }
 
-
-const REPORT_SHEET_NAME = "invoice-report-temp";
-
-function generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoices) {
-  const reportSheet = buildReportSheet(activeSpreadsheet, selectedClient, invoices);
-  SpreadsheetApp.flush();
-
-  const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
-  const clientFolder = getOrCreateSubFolder(rootFolder, selectedClient);
-  const reportFolder = getOrCreateSubFolder(clientFolder, "report");
-  const file = exportInvoiceSheetAsPdf(activeSpreadsheet, reportSheet, reportFolder, selectedClient, null, "Statement", true);
-
-  activeSpreadsheet.deleteSheet(reportSheet);
-  return {reportFolder, file};
-}
-
-function processInvoiceReport(selectedClient) {
-  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const ui = SpreadsheetApp.getUi();
-
-  if (selectedClient === "all") {
-    const clients = getClients()
-    .map(c => c.clientName)
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-    const generatedFiles = [];
-    const rootFolder = getOrCreateInvoiceFolder(activeSpreadsheet);
-
-    for (const clientName of clients) {
-      const invoices = getClientInvoices(activeSpreadsheet, clientName);
-      if (invoices.length === 0) continue;
-      const { file } = generateAndSaveInvoiceReport(activeSpreadsheet, clientName, invoices);
-      generatedFiles.push(file);
-    }
-
-    if (generatedFiles.length === 0) {
-      ui.alert("No invoices found for any client.");
-      return;
-    }
-    showAllReportResults(rootFolder, generatedFiles);
-    return;
+class ResultDialogs {
+  static show(html, title, width, height) {
+    SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(html).setWidth(width).setHeight(height), title);
   }
 
-  const invoices = getClientInvoices(activeSpreadsheet, selectedClient);
-  if (invoices.length === 0) {
-    ui.alert(`No invoices found for client "${selectedClient}".`);
-    return;
-  }
-  const {reportFolder, file} = generateAndSaveInvoiceReport(activeSpreadsheet, selectedClient, invoices);
-  showReportDownloadLink(reportFolder, file);
-}
-
-function getClientInvoices(activeSpreadsheet, clientName) {
-  const reconSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, RECONCILIATION_SHEET_NAME);
-
-  if (!reconSheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
-    return [];
+  static statementSaved({ folder, file }) {
+    const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
+        + '<p>Report saved to <a href="' + folder.getUrl() + '" target="_blank">report</a> folder.</p>'
+        + Html.fileLink(file)
+        + '</div>';
+    ResultDialogs.show(html, "Invoice Report Generated", 500, 150);
   }
 
-  const data = reconSheet.getDataRange().getValues();
-  const tz = Session.getScriptTimeZone();
-  const invoices = [];
-
-  for (let i = 1; i < data.length; i++) {
-    const client = String(data[i][RECONCILIATION_COL.CLIENT]).trim();
-    if (client.toLowerCase() !== clientName.toLowerCase()) continue;
-
-    const status = String(data[i][RECONCILIATION_COL.STATUS]).trim();
-    const rawDueDate = data[i][RECONCILIATION_COL.DUE_DATE];
-    const rawPaidDate = data[i][RECONCILIATION_COL.DATE];
-
-    invoices.push({
-      invoiceNumber: String(data[i][RECONCILIATION_COL.INVOICE_NUMBER]).trim(),
-      amount: Number(data[i][RECONCILIATION_COL.TOTAL]) || 0,
-      dueDate: rawDueDate instanceof Date
-          ? Utilities.formatDate(rawDueDate, tz, "dd/MM/yyyy")
-          : String(rawDueDate || "").trim(),
-      status: status,
-      paidDate: rawPaidDate instanceof Date
-          ? Utilities.formatDate(rawPaidDate, tz, "dd/MM/yyyy")
-          : String(rawPaidDate || "").trim(),
-    });
+  static statementsSaved(folder, files) {
+    const items = files.map(file => '<li style="margin: 8px 0;">' + Html.fileLink(file) + '</li>').join("");
+    const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
+        + '<p>' + files.length + ' statement(s) saved to <a href="' + folder.getUrl() + '" target="_blank">' + DRIVE_FOLDERS.INVOICES + '</a> folder.</p>'
+        + '<ul style="list-style: none; padding: 0;">' + items + '</ul></div>';
+    ResultDialogs.show(html, "Statements Generated", 600, Math.min(150 + files.length * 30, 500));
   }
 
-  return invoices;
-}
-
-function buildReportSheet(activeSpreadsheet, clientName, invoices) {
-  let sheet = getSheetByNameCaseInsensitive(activeSpreadsheet, REPORT_SHEET_NAME);
-  if (sheet) activeSpreadsheet.deleteSheet(sheet);
-  sheet = activeSpreadsheet.insertSheet(REPORT_SHEET_NAME);
-
-  const tz = Session.getScriptTimeZone();
-  const reportDate = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy");
-
-  const totalCols = 5;
-
-  sheet.getRange("A1").setValue(clientName);
-  sheet.getRange("A1").setFontWeight("bold").setFontSize(14);
-  sheet.getRange(1, 1, 1, totalCols).merge().setHorizontalAlignment("center");
-
-  sheet.getRange("A2").setValue("Report Date: " + reportDate);
-  sheet.getRange("A2").setFontColor("#666666");
-  sheet.getRange(2, 1, 1, totalCols).merge().setHorizontalAlignment("center");
-
-  const headerRow = 4;
-  const headers = ["Invoice", "Amount", "Due Date", "Status", "Paid Date"];
-  const headerRange = sheet.getRange(headerRow, 1, 1, totalCols);
-  headerRange.setValues([headers]);
-  headerRange.setFontWeight("bold");
-  headerRange.setBackground("#4a86c8");
-  headerRange.setFontColor("#ffffff");
-  headerRange.setHorizontalAlignment("center");
-
-  let outstandingTotal = 0;
-  const tableRows = invoices.map(inv => {
-    if (inv.status.toLowerCase() !== STATUS_PAID.toLowerCase()) {
-      outstandingTotal += inv.amount;
-    }
-    return [inv.invoiceNumber, inv.amount, inv.dueDate, inv.status, inv.paidDate];
-  });
-
-  const dataStartRow = headerRow + 1;
-  if (tableRows.length > 0) {
-    const dataRange = sheet.getRange(dataStartRow, 1, tableRows.length, totalCols);
-    dataRange.setValues(tableRows);
-    dataRange.setHorizontalAlignment("center");
-    sheet.getRange(dataStartRow, 2, tableRows.length, 1).setNumberFormat("€#,##0.00");
+  static mobileWebAppLink(url) {
+    const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
+        + '<p>Open this link on your phone and add it to your home screen:</p>'
+        + '<p><a href="' + Text.escapeHtml(url) + '" target="_blank">' + Text.escapeHtml(url) + '</a></p>'
+        + '</div>';
+    ResultDialogs.show(html, "Mobile web app", 480, 180);
   }
 
-  const footerRow = dataStartRow + tableRows.length + 1;
-  sheet.getRange(footerRow, 1).setValue("Outstanding Amount:");
-  sheet.getRange(footerRow, 2).setValue(outstandingTotal);
-  sheet.getRange(footerRow, 1, 1, 2).setFontWeight("bold");
-  sheet.getRange(footerRow, 2).setNumberFormat("€#,##0.00");
-  sheet.getRange(footerRow, 1, 1, totalCols).setBackground("#f3f3f3").setHorizontalAlignment("center");
-
-  sheet.getDataRange().setFontSize(12);
-  sheet.getRange("A1").setFontSize(14);
-  sheet.getRange(footerRow, 1, 1, 2).setFontSize(12);
-
-  sheet.autoResizeColumns(1, totalCols);
-  var padding = 40;
-  for (var col = 1; col <= totalCols; col++) {
-    sheet.setColumnWidth(col, sheet.getColumnWidth(col) + padding);
+  static mobileWebAppNotDeployed() {
+    const ui = SpreadsheetApp.getUi();
+    ui.alert(
+        "Mobile web app",
+        "The web app is not deployed yet.\n\n"
+        + "In the Apps Script editor: Deploy → New deployment → Web app\n"
+        + "Execute as: Me\n"
+        + "Who has access: Only myself\n\n"
+        + "Then run this menu item again to get the link.",
+        ui.ButtonSet.OK
+    );
   }
-
-  return sheet;
 }
 
 /***
- * =======================================================================================
- * Emailing invoices
- * =======================================================================================
+ * ========================================================================================================================================
+ * Entry points (menu items, web app and google.script.run targets must stay global functions)
+ * ========================================================================================================================================
  */
-function buildClientEmailMap() {
-  const clients = getClientsSilent();
-  const emailMap = {};
-  for (const client of clients) {
-    if (client.contactEmail) {
-      emailMap[client.clientName.toLowerCase()] = {
-        email: client.contactEmail,
-        name: client.clientName,
-      };
+function onOpen() {
+  SpreadsheetApp.getUi()
+  .createMenu(APP.TITLE)
+  .addItem('Invoice - Generate', 'generateInvoicesPrompt')
+  .addSeparator()
+  .addItem('Statement - Generate', 'generateInvoiceReport')
+  .addSeparator()
+  .addItem('Worksheet - Refresh report', 'refreshWeeklyTotalsSheet')
+  .addSeparator()
+  .addItem('Reconcile - Update Statements', 'updateBankStatements')
+  .addSeparator()
+  .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
+  .addSeparator()
+  .addItem('Mobile - Web app link', 'showMobileWebAppLink')
+  .addSeparator()
+  .addItem('Script version', 'showScriptInstallVersion')
+  .addToUi();
+}
+
+function doGet() {
+  const clientNames = ClientRepository.sortedNames(new AppContext().clients.findAll());
+  return HtmlService.createHtmlOutput(InvoiceFormView.render({ inDialog: false, clientNames }))
+  .setTitle(APP.TITLE)
+  .addMetaTag("viewport", "width=device-width, initial-scale=1");
+}
+
+function generateInvoicesPrompt() {
+  const clientNames = ClientRepository.sortedNames(new AppContext().clients.findAll());
+  const html = HtmlService.createHtmlOutput(InvoiceFormView.render({ inDialog: true, clientNames }))
+  .setWidth(INVOICE_FORM_DIALOG.WIDTH)
+  .setHeight(INVOICE_FORM_DIALOG.HEIGHT);
+  SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
+}
+
+function generateInvoicesFromForm(client, fromDate, toDate, status, paymentDate) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(100)) {
+    DebugLog.write("form.lock.failed");
+    return { error: "Invoice generation already in progress." };
+  }
+
+  try {
+    DebugLog.write("form.generate.start", { client, fromDate, toDate, status, paymentDate });
+    const request = new InvoiceRequest({ client, fromDate, toDate, status, paymentDate });
+    const result = new AppContext().invoiceGeneration.generate(request);
+    return InvoiceFormView.toClientResult(result);
+  } catch (err) {
+    DebugLog.write("form.error", DebugLog.describeError(err));
+    if (err instanceof UserFacingError) {
+      return { error: err.message };
     }
+    return { error: (err.message || String(err)) + (err.stack ? "\n\n" + err.stack : "") };
+  } finally {
+    lock.releaseLock();
   }
-  return emailMap;
 }
 
-function createDraftEmail(clientName, recipientEmails, invoiceNumber, period, attachments) {
-  const emails = Array.isArray(recipientEmails)
-      ? recipientEmails
-      : extractInvoiceRecipientEmails(recipientEmails);
-  if (emails.length === 0) {
-    return null;
-  }
-
-  const subject = "INVOICE - " + invoiceNumber + " - "  + clientName + " - " + period;
-  const body = "Dear " + clientName + ",\n\n"
-      + "Please find your invoice and statement attached.\n\n"
-      + "Payment Details:\n\n"
-      + "ERNANDO REIS\n"
-      + "BANK: PERMANENT TSB\n"
-      + "SORT CODE:990658\n"
-      + "ACCOUNT N: 26297494\n"
-      + "IBAN: IE53IPBS99065826297494\n"
-      + "BIC: IPBSIE2D\n"
-      + "\n"
-      + "REVOLUT: @nnandoreis"
-      + "\n\n"
-      + "If you have any questions, please don't hesitate to reach out.\n\n"
-      + "Ernando Reis\n"
-      + "T/A WINDOW CLEANING OBAMA\n\n"
-      + "Dublin - Ireland\n"
-      + "+353873560790\n"
-      + "ernando.mabs2@gmail.com\n\n"
-      + "Best regards\n";
-
-  const options = {
-    attachments: attachments.map(function(f) { return f.getAs(MimeType.PDF); }),
-  };
-  if (emails.length > 1) {
-    options.cc = emails.slice(1).join(",");
-  }
-
-  return GmailApp.createDraft(emails[0], subject, body, options);
+function generateInvoiceReport() {
+  MenuAction.run(context => {
+    const html = HtmlService.createHtmlOutput(StatementFormView.render(ClientRepository.sortedNames(context.clients.requireAll())))
+    .setWidth(320)
+    .setHeight(200);
+    SpreadsheetApp.getUi().showModalDialog(html, "Invoice Report");
+  });
 }
 
-function extractEmailFromSegment(segment) {
-  const s = String(segment || "");
-  const re = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
-  const matches = [];
-  let m;
-  while ((m = re.exec(s)) !== null) {
-    matches.push(m[0]);
-  }
-  for (const addr of matches) {
-    const domain = addr.split("@")[1] || "";
-    if (/\.ie$/i.test(domain)) {
-      return addr;
-    }
-  }
-  return matches[0] || "";
-}
-
-function extractAllEmails(raw) {
-  const s = String(raw || "");
-  const re = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
-  const seen = {};
-  const emails = [];
-  let m;
-  while ((m = re.exec(s)) !== null) {
-    const key = m[0].toLowerCase();
-    if (seen[key]) {
-      continue;
-    }
-    seen[key] = true;
-    emails.push(m[0]);
-  }
-  return emails;
-}
-
-function splitContactEmailSegments(raw) {
-  return String(raw || "")
-      .replace(/\uFF1B/g, ";")
-      .split(";")
-      .map(function(segment) { return segment.trim(); })
-      .filter(function(segment) { return segment !== ""; });
-}
-
-function extractInvoiceRecipientEmails(raw) {
-  const normalized = String(raw || "").replace(/\uFF1B/g, ";");
-  const segments = splitContactEmailSegments(normalized);
-  if (segments.length <= 1) {
-    return extractAllEmails(normalized);
-  }
-
-  const seen = {};
-  const emails = [];
-
-  for (const segment of segments) {
-    const email = extractEmailFromSegment(segment);
-    if (!email) {
-      continue;
-    }
-    const key = email.toLowerCase();
-    if (seen[key]) {
-      continue;
-    }
-    seen[key] = true;
-    emails.push(email);
-  }
-
-  if (emails.length === 0) {
-    return extractAllEmails(normalized);
-  }
-
-  const allEmails = extractAllEmails(normalized);
-  if (allEmails.length > emails.length) {
-    return allEmails;
-  }
-
-  return emails;
-}
-
-function normalizeIrishPhoneDigits(digits) {
-  if (!digits) {
-    return "";
-  }
-  if (digits.startsWith("00")) {
-    digits = digits.slice(2);
-  }
-  if (digits.startsWith("353")) {
-    return digits;
-  }
-  if (digits.startsWith("0") && digits.length >= 10 && digits.length <= 11) {
-    return "353" + digits.slice(1);
-  }
-  if (digits.length === 9 && digits.charAt(0) === "8") {
-    return "353" + digits;
-  }
-  return digits;
-}
-
-function extractPhoneFromContact(raw) {
-  const s = String(raw || "").replace(/\([A-Za-z][^)]*\)/g, " ");
-  const re = /\+?\d[\d\s().-]{7,}\d/g;
-  const matches = s.match(re) || [];
-  let best = "";
-
-  for (const match of matches) {
-    const digits = normalizeIrishPhoneDigits(match.replace(/\D/g, ""));
-    if (digits.length < 10) {
-      continue;
-    }
-    if (digits.length > best.length) {
-      best = digits;
-    }
-  }
-
-  return best.length >= 10 ? best : "";
-}
-
-function createWhatsupContactLink(phone, message) {
-  const digits = String(phone || "").replace(/\D/g, "");
-  if (digits.length < 10) {
-    return "";
-  }
-  const base = "https://wa.me/" + digits;
-  if (!message) {
-    return base;
-  }
-  return base + "?text=" + encodeURIComponent(message);
-}
-
-function buildInvoiceWhatsAppMessage(clientName, period) {
-  return "Dear " + clientName + ",\n\n"
-      + "Please find your invoice and report for the " + period + ".\n\n"
-      + "If you have any questions, please don't hesitate to reach out.\n\n"
-      + "Best regards,\n"
-      + "Ernando Reis";
-}
-
-function buildWhatsAppLinksForClients(clientInvoiceFiles, period, clientEmailMap) {
-  const links = [];
-
-  for (const clientName of Object.keys(clientInvoiceFiles)) {
-    const clientInfo = clientEmailMap[clientName.toLowerCase()];
-    if (!clientInfo || !clientInfo.email) {
-      continue;
+function processInvoiceReport(selectedClient) {
+  MenuAction.run(context => {
+    if (selectedClient === APP.ALL_CLIENTS) {
+      const files = context.statements.generateForAll(ClientRepository.sortedNames(context.clients.requireAll()));
+      if (files.length === 0) {
+        throw new UserFacingError("No invoices found for any client.");
+      }
+      ResultDialogs.statementsSaved(context.folders.root(), files);
+      return;
     }
 
-    const phone = extractPhoneFromContact(clientInfo.email);
-    if (!phone) {
-      continue;
+    const statement = context.statements.generateFor(selectedClient);
+    if (!statement) {
+      throw new UserFacingError(`No invoices found for client "${selectedClient}".`);
     }
+    ResultDialogs.statementSaved(statement);
+  });
+}
 
-    const message = buildInvoiceWhatsAppMessage(clientInfo.name, period);
-    const url = createWhatsupContactLink(phone, message);
-    if (!url) {
-      continue;
-    }
+function refreshWeeklyTotalsSheet() {
+  MenuAction.run(context => context.weeklyTotals.refresh());
+}
 
-    links.push({ name: clientInfo.name, url: url });
+function updateBankStatements() {
+  MenuAction.run(context => context.bankReconciliation.matchTransactionsToPendingInvoices());
+}
+
+function updatePaidInvoices() {
+  MenuAction.run(context => context.bankReconciliation.markMatchedInvoicesAsPaid());
+}
+
+function showMobileWebAppLink() {
+  ScriptApp.getProjectTriggers()
+  .filter(trigger => trigger.getHandlerFunction() === APP.LEGACY_MOBILE_TRIGGER_HANDLER)
+  .forEach(trigger => ScriptApp.deleteTrigger(trigger));
+
+  const url = ScriptApp.getService().getUrl();
+  if (url) {
+    ResultDialogs.mobileWebAppLink(url);
+  } else {
+    ResultDialogs.mobileWebAppNotDeployed();
   }
-
-  return links;
 }
 
-function createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, period, clientEmailMap) {
-  const drafts = [];
-
-  for (const clientName of Object.keys(clientInvoiceFiles)) {
-    const clientInfo = clientEmailMap[clientName.toLowerCase()];
-    if (!clientInfo || !clientInfo.email) continue;
-
-    const invoiceFile = clientInvoiceFiles[clientName];
-    const invoiceNumber = clientInvoiceNumbers[clientName];
-    const invoices = getClientInvoices(ss, clientName);
-    const { file: reportFile } = generateAndSaveInvoiceReport(ss, clientName, invoices);
-    const toEmails = extractInvoiceRecipientEmails(clientInfo.email);
-    if (toEmails.length === 0) continue;
-    createDraftEmail(clientInfo.name, toEmails, invoiceNumber, period, [invoiceFile, reportFile]);
-    drafts.push(clientInfo.name);
-  }
-
-  return drafts;
+function showScriptInstallVersion() {
+  const ui = SpreadsheetApp.getUi();
+  ui.alert(APP.TITLE, APP.SCRIPT_INSTALL_VERSION, ui.ButtonSet.OK);
 }
-
-function showReportDownloadLink(folder, file) {
-  const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
-      + '<p>Report saved to <a href="' + folder.getUrl() + '" target="_blank">report</a> folder.</p>'
-      + '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">'
-      + '📄 ' + file.getName() + '</a>'
-      + '</div>';
-
-  SpreadsheetApp.getUi().showModalDialog(
-      HtmlService.createHtmlOutput(html).setWidth(500).setHeight(150),
-      "Invoice Report Generated"
-  );
-}
-
-function showAllReportResults(folder, files) {
-  let html = '<div style="font-family: Arial, sans-serif; padding: 10px;">';
-  html += '<p>' + files.length + ' statement(s) saved to <a href="' + folder.getUrl() + '" target="_blank">' + INVOICE_FOLDER_NAME + '</a> folder.</p>';
-  html += '<ul style="list-style: none; padding: 0;">';
-
-  for (const file of files) {
-    html += '<li style="margin: 8px 0;">';
-    html += '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">';
-    html += '📄 ' + file.getName() + '</a></li>';
-  }
-
-  html += '</ul></div>';
-
-  const dialogHeight = Math.min(150 + files.length * 30, 500);
-  SpreadsheetApp.getUi().showModalDialog(
-      HtmlService.createHtmlOutput(html).setWidth(600).setHeight(dialogHeight),
-      "Statements Generated"
-  );
-}
-
