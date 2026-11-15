@@ -1,47 +1,4 @@
-/***
- * ========================================================================================================================================
- * Mobile support
- * ========================================================================================================================================
- */
-const MOBILE_SHEET_NAME = "Mobile";
-
-const MOBILE_ROW = {
-  TITLE: 1,
-  INSTRUCTION: 2,
-  CLIENT: 3,
-  FROM_DATE: 4,
-  TO_DATE: 5,
-  STATUS: 6,
-  PAYMENT_DATE: 7,
-  GENERATE_TRIGGER: 8,
-  MESSAGE: 9,
-};
-
-const MOBILE_COL = {
-  LABEL: 1,
-  VALUE: 2,
-  CLIENT_OPTIONS: 4,
-};
-
 const INVOICE_DEBUG_PREFIX = "[ObamaFinance:Invoice]";
-
-const MOBILE_TRIGGER_OWNER_KEY = "MOBILE_TRIGGER_OWNER";
-
-function getMobileTriggerOwner() {
-  return PropertiesService.getScriptProperties().getProperty(MOBILE_TRIGGER_OWNER_KEY) || "";
-}
-
-function setMobileTriggerOwner(email) {
-  PropertiesService.getScriptProperties().setProperty(MOBILE_TRIGGER_OWNER_KEY, email);
-}
-
-function getExecutingUserEmail() {
-  return Session.getEffectiveUser().getEmail() || "";
-}
-
-function isSameEmail(a, b) {
-  return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
-}
 
 function logInvoiceDebug(step, details) {
   const payload = details === undefined ? "" : " " + JSON.stringify(details);
@@ -73,57 +30,10 @@ function onOpen() {
   .addSeparator()
   .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
   .addSeparator()
-  .addItem('Mobile - Setup', 'setupMobileTrigger')
+  .addItem('Mobile - Web app link', 'showMobileWebAppLink')
   .addSeparator()
   .addItem('Script version', 'showScriptInstallVersion')
   .addToUi();
-
-  ensureMobileControlSheet();
-}
-
-function createMobileFeedback(sheet) {
-  return {
-    alert: (message) => mobileNotify(sheet, message, true),
-    showInvoiceResults: (folder, files, drafts, whatsappLinks) =>
-        mobileShowInvoiceResults(sheet, folder, files, drafts, whatsappLinks),
-  };
-}
-
-function mobileNotify(sheet, message, isError) {
-  const cell = sheet.getRange(MOBILE_ROW.MESSAGE, MOBILE_COL.VALUE);
-  cell.setValue(message).setWrap(true);
-  cell.setFontColor(isError ? "#c00" : "#2e7d32");
-  const toastMessage = String(message).split("\n")[0];
-  SpreadsheetApp.getActiveSpreadsheet().toast(toastMessage, "Obama Finance", isError ? 8 : 5);
-  SpreadsheetApp.flush();
-}
-
-function mobileShowInvoiceResults(sheet, folder, files, drafts, whatsappLinks) {
-  const lines = [
-    "Invoices saved to " + INVOICE_FOLDER_NAME + " folder.",
-    folder.getUrl(),
-    "",
-    files.length + " invoice(s) generated:",
-  ];
-
-  for (const file of files) {
-    lines.push(file.getName() + ": " + file.getUrl());
-  }
-
-  if (drafts && drafts.length > 0) {
-    lines.push("");
-    lines.push("Draft emails created for: " + drafts.join(", "));
-  }
-
-  if (whatsappLinks && whatsappLinks.length > 0) {
-    lines.push("");
-    lines.push("WhatsApp:");
-    for (const link of whatsappLinks) {
-      lines.push(link.name + ": " + link.url);
-    }
-  }
-
-  mobileNotify(sheet, lines.join("\n"), false);
 }
 
 function userAlert(feedback, message) {
@@ -132,14 +42,6 @@ function userAlert(feedback, message) {
   } else {
     SpreadsheetApp.getUi().alert(message);
   }
-}
-
-function formatDateForApi(value) {
-  const date = parseSheetDate(value);
-  if (!date) {
-    return "";
-  }
-  return Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM-dd");
 }
 
 function parseSheetDate(value) {
@@ -173,19 +75,6 @@ function parseSheetDate(value) {
   return isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function isMobileCheckboxChecked(e) {
-  return e.value === "TRUE" || e.value === true;
-}
-
-function mobileGenerationStarted(sheet) {
-  mobileNotify(sheet, "Generating invoices...", false);
-  SpreadsheetApp.flush();
-}
-
-function isMobileInvoicePaid(status) {
-  return String(status).trim().toLowerCase() === "paid";
-}
-
 function getClientsSilent() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetByNameCaseInsensitive(ss, CLIENTS_SHEET_NAME);
@@ -205,291 +94,272 @@ function getClientsSilent() {
   }));
 }
 
-function getMobileClientNames() {
-  const clients = getClientsSilent()
+/***
+ * ========================================================================================================================================
+ * Mobile web app
+ * ========================================================================================================================================
+ */
+const MOBILE_WEB_APP_TITLE = "Obama Finance";
+const LEGACY_MOBILE_TRIGGER_HANDLER = "handleMobileSheetEdit";
+
+function doGet() {
+  return HtmlService.createHtmlOutput(buildMobileWebAppHtml())
+  .setTitle(MOBILE_WEB_APP_TITLE)
+  .addMetaTag("viewport", "width=device-width, initial-scale=1");
+}
+
+function escapeHtml(text) {
+  return String(text)
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;")
+  .replace(/'/g, "&#39;");
+}
+
+function buildMobileClientOptions() {
+  return getClientsSilent()
   .map(c => c.clientName)
-  .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-  return ["All Clients", ...clients];
+  .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+  .map(name => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>')
+  .join("");
 }
 
-function applyMobileClientValidation(sheet) {
-  const clientNames = getMobileClientNames();
-  const optionsCol = MOBILE_COL.CLIENT_OPTIONS;
-  const optionsRange = sheet.getRange(1, optionsCol, clientNames.length, 1);
-
-  optionsRange.clearContent();
-  optionsRange.setValues(clientNames.map(name => [name]));
-  sheet.hideColumns(optionsCol);
-
-  const clientRule = SpreadsheetApp.newDataValidation()
-  .requireValueInRange(optionsRange, true)
-  .setAllowInvalid(false)
-  .build();
-  sheet.getRange(MOBILE_ROW.CLIENT, MOBILE_COL.VALUE).setDataValidation(clientRule);
+function createWebAppFeedback(result) {
+  return {
+    alert: (message) => {
+      result.error = String(message);
+    },
+    showInvoiceResults: (folder, files, drafts, whatsappLinks) => {
+      result.folderUrl = folder.getUrl();
+      result.files = files.map(file => ({ name: file.getName(), url: file.getUrl() }));
+      result.drafts = drafts || [];
+      result.whatsappLinks = (whatsappLinks || []).map(link => ({ name: link.name, url: link.url }));
+    },
+  };
 }
 
-function ensureMobileControlSheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = getSheetByNameCaseInsensitive(ss, MOBILE_SHEET_NAME);
-
-  if (!sheet) {
-    sheet = ss.insertSheet(MOBILE_SHEET_NAME);
-  }
-
-  sheet.getRange("A1:B25").breakApart();
-
-  sheet.getRange(MOBILE_ROW.TITLE, MOBILE_COL.LABEL)
-  .setValue("Obama Finance")
-  .setFontWeight("bold")
-  .setFontSize(14);
-
-  sheet.getRange(MOBILE_ROW.INSTRUCTION, MOBILE_COL.LABEL)
-  .setValue("Run Obama Finance → Mobile - Setup once on desktop. Fill the form below, then check Generate Invoice.")
-  .setFontSize(10)
-  .setFontColor("#666666")
-  .setWrap(true);
-
-  const labels = [
-    [MOBILE_ROW.CLIENT, "Client"],
-    [MOBILE_ROW.FROM_DATE, "From Date"],
-    [MOBILE_ROW.TO_DATE, "To Date"],
-    [MOBILE_ROW.STATUS, "Status"],
-    [MOBILE_ROW.PAYMENT_DATE, "Payment/Due Date"],
-    [MOBILE_ROW.GENERATE_TRIGGER, "Generate Invoice"],
-    [MOBILE_ROW.MESSAGE, "Result"],
-  ];
-
-  for (const [row, label] of labels) {
-    sheet.getRange(row, MOBILE_COL.LABEL).setValue(label).setFontWeight("bold");
-  }
-
-  applyMobileClientValidation(sheet);
-
-  const statusRule = SpreadsheetApp.newDataValidation()
-  .requireValueInList(["Pending", "Paid"], true)
-  .setAllowInvalid(false)
-  .build();
-  const statusCell = sheet.getRange(MOBILE_ROW.STATUS, MOBILE_COL.VALUE);
-  statusCell.setDataValidation(statusRule);
-  if (!statusCell.getValue()) {
-    statusCell.setValue("Pending");
-  }
-
-  const dateFormat = "dd/MM/yyyy";
-  const today = new Date();
-
-  const fromCell = sheet.getRange(MOBILE_ROW.FROM_DATE, MOBILE_COL.VALUE);
-  const toCell = sheet.getRange(MOBILE_ROW.TO_DATE, MOBILE_COL.VALUE);
-  const paymentDateCell = sheet.getRange(MOBILE_ROW.PAYMENT_DATE, MOBILE_COL.VALUE);
-
-  sheet.showRows(MOBILE_ROW.PAYMENT_DATE, 1);
-  paymentDateCell.clearDataValidations();
-
-  fromCell.setNumberFormat(dateFormat);
-  if (!(fromCell.getValue() instanceof Date)) {
-    fromCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
-  }
-
-  toCell.setNumberFormat(dateFormat);
-  if (!(toCell.getValue() instanceof Date)) {
-    toCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
-  }
-
-  paymentDateCell.setNumberFormat(dateFormat);
-  if (!parseSheetDate(paymentDateCell.getValue())) {
-    paymentDateCell.setValue(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
-  }
-
-  const triggerCell = sheet.getRange(MOBILE_ROW.GENERATE_TRIGGER, MOBILE_COL.VALUE);
-  const triggerValidation = triggerCell.getDataValidation();
-  if (!triggerValidation || triggerValidation.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.CHECKBOX) {
-    triggerCell.insertCheckboxes();
-  }
-  triggerCell.setValue(false);
-  sheet.getRange(MOBILE_ROW.MESSAGE, MOBILE_COL.VALUE).setWrap(true);
-  sheet.setColumnWidth(MOBILE_COL.LABEL, 140);
-  sheet.setColumnWidth(MOBILE_COL.VALUE, 260);
-  sheet.setFrozenRows(MOBILE_ROW.INSTRUCTION);
-}
-
-function generateInvoicesFromMobileSheet(sheet) {
-  const client = String(sheet.getRange(MOBILE_ROW.CLIENT, MOBILE_COL.VALUE).getValue()).trim();
-  const fromDate = sheet.getRange(MOBILE_ROW.FROM_DATE, MOBILE_COL.VALUE).getValue();
-  const toDate = sheet.getRange(MOBILE_ROW.TO_DATE, MOBILE_COL.VALUE).getValue();
-  const status = String(sheet.getRange(MOBILE_ROW.STATUS, MOBILE_COL.VALUE).getValue()).trim() || "Pending";
-
-  if (!client) {
-    mobileNotify(sheet, "Select a client.", true);
-    return;
-  }
-
-  const fromStr = formatDateForApi(fromDate);
-  const toStr = formatDateForApi(toDate);
-  if (!fromStr || !toStr) {
-    mobileNotify(sheet, "Select valid from and to dates.", true);
-    return;
-  }
-
-  const paymentDate = sheet.getRange(MOBILE_ROW.PAYMENT_DATE, MOBILE_COL.VALUE).getValue();
-  const paymentDateStr = formatDateForApi(paymentDate);
-  if (!paymentDateStr) {
-    mobileNotify(sheet, "Select a valid payment date.", true);
-    return;
-  }
-
-  mobileGenerationStarted(sheet);
-
-  const selectedClient = client === "All Clients" ? "all" : client;
-  logInvoiceDebug("mobile.generate.start", {
-    client: selectedClient,
-    from: fromStr,
-    to: toStr,
-    status,
-    paymentDate: paymentDateStr,
-  });
-  const feedback = createMobileFeedback(sheet);
-  generateInvoiceAndReport(selectedClient, fromStr, toStr, status, feedback, paymentDateStr);
-  logInvoiceDebug("mobile.generate.finish", { client: selectedClient });
-}
-
-function runMobileInvoiceGeneration() {
-  const sheet = getSheetByNameCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), MOBILE_SHEET_NAME);
-  if (!sheet) {
-    SpreadsheetApp.getUi().alert(`Sheet "${MOBILE_SHEET_NAME}" not found.`);
-    return;
-  }
-
-  try {
-    generateInvoicesFromMobileSheet(sheet);
-  } catch (err) {
-    mobileNotify(sheet, err.message || String(err), true);
-  }
-}
-
-function confirmMobileTriggerOwnership(currentUser) {
-  const owner = getMobileTriggerOwner();
-  if (!owner || isSameEmail(owner, currentUser)) {
-    return true;
-  }
-
-  const ui = SpreadsheetApp.getUi();
-  const answer = ui.alert(
-      "Mobile trigger owner",
-      "The mobile trigger currently runs as " + owner + ".\n\n"
-      + "Drafts and invoices from the phone are saved in that account.\n\n"
-      + "Make it run as you (" + currentUser + ") instead?",
-      ui.ButtonSet.YES_NO
-  );
-  return answer === ui.Button.YES;
-}
-
-function setupMobileTrigger() {
-  const currentUser = getExecutingUserEmail();
-  if (!confirmMobileTriggerOwnership(currentUser)) {
-    return;
-  }
-
-  setMobileTriggerOwner(currentUser);
-  ensureMobileControlSheet();
-  const triggerInstalled = installMobileEditTrigger();
-  const message = triggerInstalled
-      ? "The Mobile sheet is ready. You can now use the Generate Invoice checkbox on your phone.\n\n"
-        + "Drafts and invoices from the phone will be saved in " + currentUser + "."
-      : "Mobile sheet updated, but the edit trigger could not be installed. Use Mobile - Generate Invoice from the menu, or run setup again.";
-  SpreadsheetApp.getUi().alert("Mobile setup complete", message, SpreadsheetApp.getUi().ButtonSet.OK);
-}
-
-function installMobileEditTrigger() {
-  const handlerName = "handleMobileSheetEdit";
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const triggers = ScriptApp.getProjectTriggers();
-  const mobileEditTriggers = triggers.filter(trigger =>
-      trigger.getHandlerFunction() === handlerName &&
-      trigger.getEventType() === ScriptApp.EventType.ON_EDIT
-  );
-
-  for (let i = 1; i < mobileEditTriggers.length; i++) {
-    ScriptApp.deleteTrigger(mobileEditTriggers[i]);
-  }
-
-  if (mobileEditTriggers.length > 0) {
-    return true;
-  }
-
-  ScriptApp.newTrigger(handlerName)
-  .forSpreadsheet(ss.getId())
-  .onEdit()
-  .create();
-  return true;
-}
-
-function handleMobileSheetEdit(e) {
-  if (!e || !e.range) {
-    logInvoiceDebug("mobile.trigger.noEvent");
-    return;
-  }
-
-  const sheet = e.range.getSheet();
-  if (sheet.getName().toLowerCase() !== MOBILE_SHEET_NAME.toLowerCase()) {
-    logInvoiceDebug("mobile.trigger.wrongSheet", { sheet: sheet.getName() });
-    return;
-  }
-
-  const owner = getMobileTriggerOwner();
-  if (!owner) {
-    logInvoiceDebug("mobile.trigger.noOwner");
-    mobileNotify(sheet, "Run Obama Finance → Mobile - Setup again on desktop.", true);
-    return;
-  }
-
-  const executingUser = getExecutingUserEmail();
-  if (!isSameEmail(owner, executingUser)) {
-    logInvoiceDebug("mobile.trigger.notOwner", { owner, executingUser });
-    return;
-  }
-
-  if (e.range.getRow() !== MOBILE_ROW.GENERATE_TRIGGER || e.range.getColumn() !== MOBILE_COL.VALUE) {
-    mobileNotify(sheet, "Invalid trigger cell.", false);
-    return;
-  }
-
-  if (!isMobileCheckboxChecked(e)) {
-    mobileNotify(sheet, "Invoice generation cancelled.", false);
-    return;
-  }
-
-  logInvoiceDebug("mobile.trigger", {
-    sheet: sheet.getName(),
-    row: e.range.getRow(),
-    column: e.range.getColumn(),
-    value: e.value,
-  });
-
-  const lock = LockService.getDocumentLock();
+function generateInvoicesFromWebApp(client, fromDate, toDate, status, paymentDate) {
+  const lock = LockService.getScriptLock();
   if (!lock.tryLock(100)) {
-    logInvoiceDebug("mobile.lock.failed");
-    mobileNotify(sheet, "Invoice generation already in progress.", true);
-    e.range.setValue(false);
-    SpreadsheetApp.flush();
-    return;
+    logInvoiceDebug("webApp.lock.failed");
+    return { error: "Invoice generation already in progress." };
   }
 
-  logInvoiceDebug("mobile.lock.acquired");
+  const result = {};
   try {
-    generateInvoicesFromMobileSheet(sheet);
+    logInvoiceDebug("webApp.generate.start", { client, fromDate, toDate, status, paymentDate });
+    generateInvoiceAndReport(client, fromDate, toDate, status, createWebAppFeedback(result), paymentDate);
+    logInvoiceDebug("webApp.generate.finish", { client, error: result.error || "" });
   } catch (err) {
-    logInvoiceDebug("mobile.error", { message: err.message || String(err), stack: err.stack || "" });
-    mobileNotify(sheet, err.message || String(err), true);
+    const message = err.message || String(err);
+    logInvoiceDebug("webApp.error", { message, stack: err.stack || "" });
+    return { error: message + (err.stack ? "\n\n" + err.stack : "") };
   } finally {
     lock.releaseLock();
-    e.range.setValue(false);
-    SpreadsheetApp.flush();
   }
+
+  if (!result.error && !result.files) {
+    result.error = "No invoices were generated.";
+  }
+  return result;
+}
+
+function removeLegacyMobileTriggers() {
+  ScriptApp.getProjectTriggers()
+  .filter(trigger => trigger.getHandlerFunction() === LEGACY_MOBILE_TRIGGER_HANDLER)
+  .forEach(trigger => ScriptApp.deleteTrigger(trigger));
+}
+
+function showMobileWebAppLink() {
+  removeLegacyMobileTriggers();
+
+  const ui = SpreadsheetApp.getUi();
+  const url = ScriptApp.getService().getUrl();
+  if (!url) {
+    ui.alert(
+        "Mobile web app",
+        "The web app is not deployed yet.\n\n"
+        + "In the Apps Script editor: Deploy → New deployment → Web app\n"
+        + "Execute as: Me\n"
+        + "Who has access: Only myself\n\n"
+        + "Then run this menu item again to get the link.",
+        ui.ButtonSet.OK
+    );
+    return;
+  }
+
+  const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
+      + '<p>Open this link on your phone and add it to your home screen:</p>'
+      + '<p><a href="' + escapeHtml(url) + '" target="_blank">' + escapeHtml(url) + '</a></p>'
+      + '</div>';
+  ui.showModalDialog(HtmlService.createHtmlOutput(html).setWidth(480).setHeight(180), "Mobile web app");
+}
+
+function buildMobileWebAppHtml() {
+  return `
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; padding: 16px; background: #f5f5f5; color: #222; }
+      h1 { font-size: 20px; margin: 0 0 16px; }
+      .card { background: #fff; border-radius: 8px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.12); margin-bottom: 16px; }
+      label { display: block; margin-bottom: 4px; font-weight: bold; font-size: 14px; }
+      select, input[type="date"] { width: 100%; padding: 12px; margin-bottom: 16px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; box-sizing: border-box; background: #fff; }
+      button { width: 100%; padding: 14px; font-size: 16px; border-radius: 6px; border: none; background: #4a86c8; color: #fff; cursor: pointer; }
+      button:disabled { background: #9bb8dc; }
+      #message { font-size: 14px; margin-bottom: 12px; display: none; white-space: pre-wrap; word-break: break-word; }
+      #message.error { color: #c00; display: block; }
+      #message.success { color: #2e7d32; display: block; }
+      #results ul { list-style: none; padding: 0; margin: 8px 0; }
+      #results li { margin: 10px 0; }
+      #results a { text-decoration: none; color: #1a5fb4; font-size: 15px; }
+      #results h2 { font-size: 15px; margin: 16px 0 4px; }
+    </style>
+
+    <h1>${escapeHtml(MOBILE_WEB_APP_TITLE)}</h1>
+
+    <div class="card">
+      <label for="client">Client</label>
+      <select id="client">
+        <option value="">Select Client</option>
+        <option value="all">All Clients</option>
+        ${buildMobileClientOptions()}
+      </select>
+
+      <label for="fromDate">From Date</label>
+      <input type="date" id="fromDate" />
+
+      <label for="toDate">To Date</label>
+      <input type="date" id="toDate" />
+
+      <label for="status">Status</label>
+      <select id="status">
+        <option value="Pending" selected>Pending</option>
+        <option value="Paid">Paid</option>
+      </select>
+
+      <label for="paymentDate">Payment Date / Due date</label>
+      <input type="date" id="paymentDate" />
+
+      <div id="message"></div>
+      <button id="btnGenerate" onclick="submitForm()">Generate Invoice</button>
+    </div>
+
+    <div id="results" class="card" style="display: none;"></div>
+
+    <script>
+      function todayIso() {
+        var now = new Date();
+        var month = String(now.getMonth() + 1).padStart(2, '0');
+        var day = String(now.getDate()).padStart(2, '0');
+        return now.getFullYear() + '-' + month + '-' + day;
+      }
+
+      ['fromDate', 'toDate', 'paymentDate'].forEach(function(id) {
+        document.getElementById(id).value = todayIso();
+      });
+
+      function showMessage(text, type) {
+        var el = document.getElementById('message');
+        el.textContent = text;
+        el.className = type;
+      }
+
+      function appendLinkList(container, title, links) {
+        var heading = document.createElement('h2');
+        heading.textContent = title;
+        container.appendChild(heading);
+
+        var list = document.createElement('ul');
+        links.forEach(function(link) {
+          var item = document.createElement('li');
+          var anchor = document.createElement('a');
+          anchor.href = link.url;
+          anchor.target = '_blank';
+          anchor.textContent = link.name;
+          item.appendChild(anchor);
+          list.appendChild(item);
+        });
+        container.appendChild(list);
+      }
+
+      function renderResults(result) {
+        var container = document.getElementById('results');
+        container.innerHTML = '';
+        container.style.display = 'block';
+
+        appendLinkList(container, 'Invoices folder', [{ name: '📁 Open folder', url: result.folderUrl }]);
+        appendLinkList(container, result.files.length + ' invoice(s) generated', result.files.map(function(file) {
+          return { name: '📄 ' + file.name, url: file.url };
+        }));
+
+        if (result.drafts.length > 0) {
+          var drafts = document.createElement('p');
+          drafts.textContent = '✉️ Draft emails created for: ' + result.drafts.join(', ');
+          container.appendChild(drafts);
+        }
+
+        if (result.whatsappLinks.length > 0) {
+          appendLinkList(container, 'WhatsApp', result.whatsappLinks.map(function(link) {
+            return { name: '💬 ' + link.name, url: link.url };
+          }));
+        }
+      }
+
+      function resetButton() {
+        var btn = document.getElementById('btnGenerate');
+        btn.textContent = 'Generate Invoice';
+        btn.disabled = false;
+      }
+
+      function submitForm() {
+        var client = document.getElementById('client').value;
+        var from = document.getElementById('fromDate').value;
+        var to = document.getElementById('toDate').value;
+        var status = document.getElementById('status').value;
+        var paymentDate = document.getElementById('paymentDate').value;
+
+        if (!client) {
+          showMessage('Please select a client.', 'error');
+          return;
+        }
+        if (!from || !to) {
+          showMessage('Please select dates.', 'error');
+          return;
+        }
+        if (!paymentDate) {
+          showMessage('Please select a payment date.', 'error');
+          return;
+        }
+
+        var btn = document.getElementById('btnGenerate');
+        btn.textContent = 'Generating...';
+        btn.disabled = true;
+        showMessage('', '');
+        document.getElementById('results').style.display = 'none';
+
+        google.script.run
+          .withSuccessHandler(function(result) {
+            resetButton();
+            if (result.error) {
+              showMessage(result.error, 'error');
+              return;
+            }
+            showMessage('Invoices generated.', 'success');
+            renderResults(result);
+          })
+          .withFailureHandler(function(err) {
+            resetButton();
+            showMessage(err.message || String(err), 'error');
+          })
+          .generateInvoicesFromWebApp(client, from, to, status, paymentDate);
+      }
+    </script>
+  `;
 }
 
 /***
  * ========================================================================================================================================
- * End mobile support
+ * End mobile web app
  * ========================================================================================================================================
  */
 
@@ -599,7 +469,7 @@ const STATUS_EXECUTED = "executed";
 const STATUS_SENT = "Sent";
 const STATUS_COL_INDEX = 5; // 1-based column index for Status
 
-const SCRIPT_INSTALL_VERSION = "2026.11.09-mobile-trigger-owner";
+const SCRIPT_INSTALL_VERSION = "2026.11.14-mobile-web-app-draft-fix";
 
 const COL = {
   CLIENT: 0,
@@ -735,7 +605,7 @@ function generateInvoiceAndReport(selectedClient, fromDateStr, toDateStr, invoic
   const sentCount = updateInvoiceStatusToSent(source, data, selectedClient, fromDate, toDate);
   logInvoiceDebug("pipeline.statusUpdated", { sentCount });
 
-  refreshWeeklyTotalsSheet();
+  refreshWeeklyTotalsSheet(feedback);
 
   const clientEmailMap = buildClientEmailMap();
   const drafts = createDraftEmailsForClients(ss, clientInvoiceFiles, clientInvoiceNumbers, periodStr, clientEmailMap);
@@ -839,11 +709,11 @@ function writeReportInvoiceTotalsSummary(sheet) {
   sheet.getRange("H1").setNumberFormat("$#,##0.00");
 }
 
-function refreshWeeklyTotalsSheet() {
+function refreshWeeklyTotalsSheet(feedback) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const source = getSheetByNameCaseInsensitive(ss, SOURCE_SHEET_NAME);
   if (!source) {
-    SpreadsheetApp.getUi().alert(`Sheet "${SOURCE_SHEET_NAME}" not found.`);
+    userAlert(feedback, `Sheet "${SOURCE_SHEET_NAME}" not found.`);
     return;
   }
 
@@ -1623,11 +1493,10 @@ function processInvoiceReport(selectedClient) {
 }
 
 function getClientInvoices(activeSpreadsheet, clientName) {
-  const ui = SpreadsheetApp.getUi();
   const reconSheet = getSheetByNameCaseInsensitive(activeSpreadsheet, RECONCILIATION_SHEET_NAME);
 
   if (!reconSheet) {
-    ui.alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
+    SpreadsheetApp.getUi().alert(`Sheet "${RECONCILIATION_SHEET_NAME}" not found.`);
     return [];
   }
 
@@ -1728,7 +1597,7 @@ function buildReportSheet(activeSpreadsheet, clientName, invoices) {
  * =======================================================================================
  */
 function buildClientEmailMap() {
-  const clients = getClients();
+  const clients = getClientsSilent();
   const emailMap = {};
   for (const client of clients) {
     if (client.contactEmail) {
