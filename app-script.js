@@ -86,31 +86,149 @@ const COLORS = Object.freeze({
 
 const INVOICE_FORM_DIALOG = Object.freeze({ WIDTH: 360, HEIGHT: 640 });
 
+/**
+ * @typedef {Object} InvoiceRequestFields
+ * @property {string} client Client name or `APP.ALL_CLIENTS` (`"all"`).
+ * @property {string} fromDate Inclusive start date (`yyyy-MM-dd`).
+ * @property {string} toDate Inclusive end date (`yyyy-MM-dd`).
+ * @property {string} status `STATUS.PENDING` or `STATUS.PAID`.
+ * @property {string} [paymentDate] Due or paid date (`yyyy-MM-dd`).
+ */
+
+/**
+ * @typedef {Object} InvoiceFormRenderOptions
+ * @property {boolean} inDialog When true, renders for `showModalDialog`; otherwise for `doGet`.
+ * @property {string[]} clientNames Sorted client names for the dropdown.
+ */
+
+/**
+ * @typedef {Object} InvoiceGenerationResult
+ * @property {GoogleAppsScript.Drive.Folder} folder Root invoices folder.
+ * @property {GoogleAppsScript.Drive.File[]} files Generated invoice PDFs.
+ * @property {string[]} drafts Client names that received a Gmail draft.
+ * @property {{ name: string, url: string }[]} whatsappLinks Pre-built WhatsApp URLs per client.
+ */
+
+/**
+ * @typedef {Object} InvoiceClientResult
+ * @property {string} [error] User-facing error message.
+ * @property {string} [folderUrl] Invoices folder URL on success.
+ * @property {{ name: string, url: string }[]} [files] Invoice PDF links.
+ * @property {string[]} [drafts] Clients with draft emails.
+ * @property {{ name: string, url: string }[]} [whatsappLinks] WhatsApp links.
+ */
+
+/**
+ * @typedef {Object} SheetDataRow
+ * @property {Array<*>} values Raw sheet row values.
+ * @property {number} rowNumber One-based row index in the sheet.
+ */
+
+/**
+ * @typedef {Object} StatementFileResult
+ * @property {GoogleAppsScript.Drive.Folder} folder Client statements folder.
+ * @property {GoogleAppsScript.Drive.File} file Statement PDF.
+ */
+
+/**
+ * @typedef {Object} IsoWeekInfo
+ * @property {number} isoYear
+ * @property {number} week
+ * @property {Date} monday
+ * @property {Date} sunday
+ */
+
+/**
+ * @typedef {Object} WeeklyTotalRow
+ * @property {number} sortKey
+ * @property {string} label
+ * @property {string} periodLabel
+ * @property {number} total
+ */
+
+/**
+ * @typedef {Object} InvoiceTemplateColumns
+ * @property {number} [item]
+ * @property {number} [description]
+ * @property {number} [units]
+ * @property {number} [price]
+ * @property {number} [total]
+ */
+
+/**
+ * @typedef {Object} InvoiceWithClient
+ * @property {ReconciliationRecord} invoice
+ * @property {Client} client
+ */
+
+/**
+ * @typedef {Object} DebugErrorInfo
+ * @property {string} message
+ * @property {string} stack
+ */
+
+/**
+ * @typedef {Object} DebugFileInfo
+ * @property {string} name
+ * @property {string} id
+ * @property {string} url
+ * @property {number} size
+ */
+
+/**
+ * @typedef {Object} WhatsAppLink
+ * @property {string} name
+ * @property {string} url
+ */
+
 /***
  * ========================================================================================================================================
  * Utilities
  * ========================================================================================================================================
  */
+/** Error surfaced to the user in a dialog instead of a raw stack trace. */
 class UserFacingError extends Error {
+  /**
+   * @param {string} message
+   */
   constructor(message) {
     super(message);
     this.name = "UserFacingError";
   }
 }
 
+/** String normalization and comparison helpers. */
 class Text {
+  /**
+   * @param {*} value
+   * @returns {string}
+   */
   static clean(value) {
     return String(value).trim();
   }
 
+  /**
+   * @param {*} a
+   * @param {*} b
+   * @returns {boolean}
+   */
   static equalsIgnoringCase(a, b) {
     return Text.clean(a).toLowerCase() === Text.clean(b).toLowerCase();
   }
 
+  /**
+   * @param {string} a
+   * @param {string} b
+   * @returns {number}
+   */
   static compareNames(a, b) {
     return a.localeCompare(b, undefined, { sensitivity: "base" });
   }
 
+  /**
+   * @param {*} text
+   * @returns {string}
+   */
   static escapeHtml(text) {
     return String(text)
     .replace(/&/g, "&amp;")
@@ -120,10 +238,18 @@ class Text {
     .replace(/'/g, "&#39;");
   }
 
+  /**
+   * @param {string} name
+   * @returns {string}
+   */
   static toSafeFileName(name) {
     return name.replace(/[\\\/\?\*\[\]]/g, "_").substring(0, 100);
   }
 
+  /**
+   * @param {string[]} values
+   * @returns {string[]}
+   */
   static uniqueIgnoringCase(values) {
     const seen = new Set();
     return values.filter(value => {
@@ -135,22 +261,40 @@ class Text {
   }
 }
 
+/** Structured logging for the invoice pipeline. */
 class DebugLog {
+  /**
+   * @param {string} step
+   * @param {Object} [details]
+   */
   static write(step, details) {
     const payload = details === undefined ? "" : " " + JSON.stringify(details);
     Logger.log(APP.DEBUG_PREFIX + " " + step + payload);
   }
 
+  /**
+   * @param {Error} err
+   * @returns {DebugErrorInfo}
+   */
   static describeError(err) {
     return { message: err.message || String(err), stack: err.stack || "" };
   }
 
+  /**
+   * @param {GoogleAppsScript.Drive.File} file
+   * @returns {DebugFileInfo}
+   */
   static describeFile(file) {
     return { name: file.getName(), id: file.getId(), url: file.getUrl(), size: file.getSize() };
   }
 }
 
+/** Parses and formats worksheet date cells. */
 class SheetDates {
+  /**
+   * @param {*} value
+   * @returns {Date|null}
+   */
   static parse(value) {
     if (SheetDates.isValidDate(value)) {
       return value;
@@ -178,22 +322,43 @@ class SheetDates {
     return SheetDates.validOrNull(new Date(text));
   }
 
+  /**
+   * @param {*} value
+   * @returns {boolean}
+   */
   static isValidDate(value) {
     return value instanceof Date && !isNaN(value.getTime());
   }
 
+  /**
+   * @param {Date} date
+   * @returns {Date|null}
+   */
   static validOrNull(date) {
     return isNaN(date.getTime()) ? null : date;
   }
 
+  /**
+   * @param {Date} date
+   * @param {string} [pattern]
+   * @returns {string}
+   */
   static format(date, pattern) {
     return Utilities.formatDate(date, Session.getScriptTimeZone(), pattern || FORMATS.DATE);
   }
 
+  /**
+   * @param {*} value
+   * @returns {string}
+   */
   static formatIfDate(value) {
     return value instanceof Date ? SheetDates.format(value) : String(value || "").trim();
   }
 
+  /**
+   * @param {Date} date
+   * @returns {IsoWeekInfo}
+   */
   static isoWeekOf(date) {
     const thursday = SheetDates.thursdayOfWeekContaining(date);
     const isoYear = thursday.getFullYear();
@@ -204,6 +369,10 @@ class SheetDates {
     return { isoYear, week, monday, sunday };
   }
 
+  /**
+   * @param {Date} date
+   * @returns {Date}
+   */
   static thursdayOfWeekContaining(date) {
     const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     const isoDayOfWeek = day.getDay() === 0 ? 7 : day.getDay();
@@ -217,11 +386,18 @@ class SheetDates {
  * Spreadsheet access
  * ========================================================================================================================================
  */
+/** Spreadsheet I/O with case-insensitive sheet lookup. */
 class SpreadsheetGateway {
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Spreadsheet} spreadsheet
+   */
   constructor(spreadsheet) {
     this.spreadsheet = spreadsheet;
   }
 
+  /**
+   * @returns {SpreadsheetGateway}
+   */
   static active() {
     return new SpreadsheetGateway(SpreadsheetApp.getActiveSpreadsheet());
   }
@@ -230,15 +406,27 @@ class SpreadsheetGateway {
     return this.spreadsheet.getId();
   }
 
+  /**
+   * @param {string} name
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet|null}
+   */
   findSheet(name) {
     const targetName = String(name).toLowerCase();
     return this.spreadsheet.getSheets().find(sheet => sheet.getName().toLowerCase() === targetName) || null;
   }
 
+  /**
+   * @param {string} name
+   * @returns {boolean}
+   */
   hasSheet(name) {
     return this.findSheet(name) !== null;
   }
 
+  /**
+   * @param {string} name
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   requireSheet(name) {
     const sheet = this.findSheet(name);
     if (!sheet) {
@@ -247,6 +435,10 @@ class SpreadsheetGateway {
     return sheet;
   }
 
+  /**
+   * @param {string} name
+   * @param {(sheet: GoogleAppsScript.Spreadsheet.Sheet) => void} [initializeNewSheet]
+   */
   findOrCreateSheet(name, initializeNewSheet) {
     const existing = this.findSheet(name);
     if (existing) return existing;
@@ -256,19 +448,33 @@ class SpreadsheetGateway {
     return created;
   }
 
+  /**
+   * @param {string} name
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   recreateSheet(name) {
     this.deleteSheetsNamed(name);
     return this.spreadsheet.insertSheet(name);
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} templateSheet
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   copySheet(templateSheet) {
     return templateSheet.copyTo(this.spreadsheet);
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   */
   deleteSheet(sheet) {
     this.spreadsheet.deleteSheet(sheet);
   }
 
+  /**
+   * @param {string} name
+   */
   deleteSheetsNamed(name) {
     const targetName = name.toLowerCase();
     this.spreadsheet.getSheets()
@@ -280,6 +486,10 @@ class SpreadsheetGateway {
     SpreadsheetApp.flush();
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {SheetDataRow[]}
+   */
   static dataRowsOf(sheet) {
     return sheet.getDataRange().getValues()
     .map((values, index) => ({ values, rowNumber: index + 1 }))
@@ -292,7 +502,11 @@ class SpreadsheetGateway {
  * Domain models
  * ========================================================================================================================================
  */
+/** Client filter for a single client or all clients. */
 class ClientSelection {
+  /**
+   * @param {string} value Client name or `APP.ALL_CLIENTS`.
+   */
   constructor(value) {
     this.value = value;
   }
@@ -301,6 +515,10 @@ class ClientSelection {
     return this.value === APP.ALL_CLIENTS;
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {boolean}
+   */
   includes(clientName) {
     return this.isAllClients || Text.equalsIgnoringCase(clientName, this.value);
   }
@@ -310,16 +528,30 @@ class ClientSelection {
   }
 }
 
+/** Inclusive date range for filtering worksheet rows and invoice labels. */
 class InvoicePeriod {
+  /**
+   * @param {Date} from Inclusive start of the billing window.
+   * @param {Date} to Inclusive end of the billing window.
+   */
   constructor(from, to) {
     this.from = from;
     this.to = to;
   }
 
+  /**
+   * @param {string} fromIsoDate `yyyy-MM-dd`
+   * @param {string} toIsoDate `yyyy-MM-dd`
+   * @returns {InvoicePeriod}
+   */
   static fromIsoDates(fromIsoDate, toIsoDate) {
     return new InvoicePeriod(new Date(fromIsoDate + "T00:00:00"), new Date(toIsoDate + "T23:59:59"));
   }
 
+  /**
+   * @param {Date|null} date
+   * @returns {boolean}
+   */
   contains(date) {
     return Boolean(date) && date >= this.from && date <= this.to;
   }
@@ -335,7 +567,11 @@ class InvoicePeriod {
   }
 }
 
+/** Parsed invoice generation input from the UI or web app. */
 class InvoiceRequest {
+  /**
+   * @param {InvoiceRequestFields} fields
+   */
   constructor({ client, fromDate, toDate, status, paymentDate }) {
     this.clientSelection = new ClientSelection(client);
     this.period = InvoicePeriod.fromIsoDates(fromDate, toDate);
@@ -343,6 +579,10 @@ class InvoiceRequest {
     this.dueDate = InvoiceRequest.resolveDueDate(paymentDate);
   }
 
+  /**
+   * @param {string} [paymentDate]
+   * @returns {Date}
+   */
   static resolveDueDate(paymentDate) {
     if (paymentDate) {
       const parsed = SheetDates.parse(paymentDate) || new Date(paymentDate + "T00:00:00");
@@ -363,7 +603,12 @@ class InvoiceRequest {
   }
 }
 
+/** One row from the worksheet sheet. */
 class WorkItem {
+  /**
+   * @param {Array<*>} values Worksheet row aligned with `WORKSHEET_COL`.
+   * @param {number} rowNumber One-based worksheet row index.
+   */
   constructor(values, rowNumber) {
     this.rowNumber = rowNumber;
     this.client = Text.clean(values[WORKSHEET_COL.CLIENT]);
@@ -382,12 +627,22 @@ class WorkItem {
     return SheetDates.isValidDate(this.executionDateCell);
   }
 
+  /**
+   * @param {ClientSelection} clientSelection
+   * @param {InvoicePeriod} period
+   */
   isReadyToInvoice(clientSelection, period) {
     return this.isExecuted && clientSelection.includes(this.client) && period.contains(this.executionDate);
   }
 }
 
+/** Client directory record from the Clients sheet. */
 class Client {
+  /**
+   * @param {string} name
+   * @param {string} paymentIdentification Text matched in bank descriptions.
+   * @param {string} contactDetails Free-text contacts (email / phone).
+   */
   constructor(name, paymentIdentification, contactDetails) {
     this.name = name;
     this.paymentIdentification = paymentIdentification;
@@ -398,13 +653,22 @@ class Client {
     return this.contactDetails !== "";
   }
 
+  /**
+   * @param {string} bankDescription
+   * @returns {boolean}
+   */
   isMentionedIn(bankDescription) {
     return this.paymentIdentification !== ""
         && bankDescription.toLowerCase().includes(this.paymentIdentification.toLowerCase());
   }
 }
 
+/** Aggregated line item on a client invoice. */
 class InvoiceLine {
+  /**
+   * @param {string} description
+   * @param {number} price Unit price.
+   */
   constructor(description, price) {
     this.description = description;
     this.price = price;
@@ -420,7 +684,11 @@ class InvoiceLine {
   }
 }
 
+/** Grouped invoice for one client before PDF export. */
 class ClientInvoice {
+  /**
+   * @param {string} clientName
+   */
   constructor(clientName) {
     this.clientName = clientName;
     this.linesByDescription = new Map();
@@ -428,6 +696,10 @@ class ClientInvoice {
     this.pdfFile = null;
   }
 
+  /**
+   * @param {WorkItem[]} workItems
+   * @returns {ClientInvoice[]}
+   */
   static groupByClient(workItems) {
     const invoicesByClient = new Map();
     for (const item of workItems) {
@@ -439,6 +711,9 @@ class ClientInvoice {
     return [...invoicesByClient.values()];
   }
 
+  /**
+   * @param {WorkItem} workItem
+   */
   add(workItem) {
     if (!this.linesByDescription.has(workItem.description)) {
       this.linesByDescription.set(workItem.description, new InvoiceLine(workItem.description, workItem.price));
@@ -454,13 +729,21 @@ class ClientInvoice {
     return this.lines.reduce((sum, line) => sum + line.total, 0);
   }
 
+  /**
+   * @returns {string}
+   */
   assignNumber() {
     this.number = SheetDates.format(new Date(), FORMATS.COMPACT_DATE) + String(Math.floor(Math.random() * 100) + 1);
     return this.number;
   }
 }
 
+/** One row from the invoice-reconciliation sheet. */
 class ReconciliationRecord {
+  /**
+   * @param {Array<*>} values Reconciliation row aligned with `RECONCILIATION_COL`.
+   * @param {number} rowNumber One-based reconciliation row index.
+   */
   constructor(values, rowNumber) {
     this.rowNumber = rowNumber;
     this.client = Text.clean(values[RECONCILIATION_COL.CLIENT]);
@@ -480,12 +763,21 @@ class ReconciliationRecord {
     return Text.equalsIgnoringCase(this.status, STATUS.PAID);
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {boolean}
+   */
   belongsTo(clientName) {
     return Text.equalsIgnoringCase(this.client, clientName);
   }
 }
 
+/** One row from the bank-statement sheet. */
 class BankTransaction {
+  /**
+   * @param {Array<*>} values Bank statement row aligned with `BANK_STATEMENT_COL`.
+   * @param {number} rowNumber One-based bank statement row index.
+   */
   constructor(values, rowNumber) {
     this.rowNumber = rowNumber;
     this.paymentDate = Text.clean(values[BANK_STATEMENT_COL.DATE]);
@@ -500,16 +792,27 @@ class BankTransaction {
  * Repositories
  * ========================================================================================================================================
  */
+/** Reads and updates the worksheet sheet. */
 class WorksheetRepository {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
   }
 
+  /**
+   * @returns {WorkItem[]}
+   */
   findAll() {
     const sheet = this.gateway.requireSheet(SHEET_NAMES.WORKSHEET);
     return SpreadsheetGateway.dataRowsOf(sheet).map(row => new WorkItem(row.values, row.rowNumber));
   }
 
+  /**
+   * @param {WorkItem[]} workItems
+   * @returns {number}
+   */
   markAsSent(workItems) {
     const sheet = this.gateway.requireSheet(SHEET_NAMES.WORKSHEET);
     workItems.forEach(item => sheet.getRange(item.rowNumber, WORKSHEET_COL.STATUS + 1).setValue(STATUS.SENT));
@@ -517,20 +820,34 @@ class WorksheetRepository {
   }
 }
 
+/** Reads the Clients sheet. */
 class ClientRepository {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
   }
 
+  /**
+   * @returns {Client[]}
+   */
   findAll() {
     const sheet = this.gateway.findSheet(SHEET_NAMES.CLIENTS);
     return sheet ? ClientRepository.readClients(sheet) : [];
   }
 
+  /**
+   * @returns {Client[]}
+   */
   requireAll() {
     return ClientRepository.readClients(this.gateway.requireSheet(SHEET_NAMES.CLIENTS));
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {Client[]}
+   */
   static readClients(sheet) {
     return SpreadsheetGateway.dataRowsOf(sheet)
     .map(row => row.values)
@@ -542,37 +859,67 @@ class ClientRepository {
     ));
   }
 
+  /**
+   * @param {Client[]} clients
+   * @returns {string[]}
+   */
   static sortedNames(clients) {
     return clients.map(client => client.name).sort(Text.compareNames);
   }
 
+  /**
+   * @param {Client[]} clients
+   * @returns {Map<string, Client>}
+   */
   static indexByName(clients) {
     return new Map(clients.map(client => [client.name.toLowerCase(), client]));
   }
 }
 
+/** Reads and writes the invoice-reconciliation sheet. */
 class ReconciliationRepository {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
   }
 
+  /**
+   * @returns {ReconciliationRecord[]}
+   */
   findAll() {
     const sheet = this.gateway.findSheet(SHEET_NAMES.RECONCILIATION);
     return sheet ? ReconciliationRepository.readRecords(sheet) : [];
   }
 
+  /**
+   * @returns {ReconciliationRecord[]}
+   */
   requireAll() {
     return ReconciliationRepository.readRecords(this.gateway.requireSheet(SHEET_NAMES.RECONCILIATION));
   }
 
+  /**
+   * @returns {ReconciliationRecord[]}
+   */
   findPending() {
     return this.requireAll().filter(record => record.isPending);
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {ReconciliationRecord[]}
+   */
   findByClient(clientName) {
     return this.requireAll().filter(record => record.belongsTo(clientName));
   }
 
+  /**
+   * @param {string[]} clientNames
+   * @param {string} periodLabel
+   * @returns {string[]}
+   */
   findClientsAlreadyInvoiced(clientNames, periodLabel) {
     const wanted = new Set(clientNames.map(name => name.toLowerCase()));
     const alreadyInvoiced = this.findAll()
@@ -581,6 +928,11 @@ class ReconciliationRepository {
     return [...new Set(alreadyInvoiced)];
   }
 
+  /**
+   * @param {ClientInvoice[]} invoices
+   * @param {string} periodLabel
+   * @param {InvoiceRequest} request
+   */
   appendInvoices(invoices, periodLabel, request) {
     const sheet = this.gateway.findOrCreateSheet(SHEET_NAMES.RECONCILIATION, ReconciliationRepository.writeHeaders);
     const dueDate = SheetDates.format(request.dueDate);
@@ -598,6 +950,9 @@ class ReconciliationRepository {
     sheet.getRange(lastRow + 1, 1, rows.length, RECONCILIATION_HEADERS.length).setValues(rows);
   }
 
+  /**
+   * @param {Map<string, string>} paymentDatesByInvoiceNumber
+   */
   markPaid(paymentDatesByInvoiceNumber) {
     const sheet = this.gateway.requireSheet(SHEET_NAMES.RECONCILIATION);
     ReconciliationRepository.readRecords(sheet)
@@ -608,26 +963,44 @@ class ReconciliationRepository {
     });
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {ReconciliationRecord[]}
+   */
   static readRecords(sheet) {
     return SpreadsheetGateway.dataRowsOf(sheet).map(row => new ReconciliationRecord(row.values, row.rowNumber));
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   */
   static writeHeaders(sheet) {
     sheet.getRange(1, 1, 1, RECONCILIATION_HEADERS.length).setValues([RECONCILIATION_HEADERS]).setFontWeight("bold");
     sheet.setFrozenRows(1);
   }
 }
 
+/** Reads and highlights the bank-statement sheet. */
 class BankStatementRepository {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
     this.cachedSheet = null;
   }
 
+  /**
+   * @returns {BankTransaction[]}
+   */
   findAll() {
     return SpreadsheetGateway.dataRowsOf(this.sheet()).map(row => new BankTransaction(row.values, row.rowNumber));
   }
 
+  /**
+   * @param {BankTransaction} transaction
+   * @param {ReconciliationRecord} invoice
+   */
   markFullMatch(transaction, invoice) {
     const sheet = this.sheet();
     sheet.getRange(transaction.rowNumber, BANK_STATEMENT_COL.INVOICE_NUMBER + 1).setValue(invoice.invoiceNumber);
@@ -635,16 +1008,28 @@ class BankStatementRepository {
     this.highlight(sheet, transaction, COLORS.FULL_MATCH);
   }
 
+  /**
+   * @param {BankTransaction} transaction
+   * @param {string} clientName
+   */
   markPartialMatch(transaction, clientName) {
     const sheet = this.sheet();
     sheet.getRange(transaction.rowNumber, BANK_STATEMENT_COL.CLIENT + 1).setValue(clientName);
     this.highlight(sheet, transaction, COLORS.PARTIAL_MATCH);
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {BankTransaction} transaction
+   * @param {string} color
+   */
   highlight(sheet, transaction, color) {
     sheet.getRange(transaction.rowNumber, 1, 1, Object.keys(BANK_STATEMENT_COL).length).setBackground(color);
   }
 
+  /**
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   sheet() {
     if (!this.cachedSheet) {
       this.cachedSheet = this.gateway.requireSheet(SHEET_NAMES.BANK_STATEMENT);
@@ -658,12 +1043,19 @@ class BankStatementRepository {
  * Drive and PDF export
  * ========================================================================================================================================
  */
+/** Resolves Drive folders for invoices and statements. */
 class InvoiceFolders {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
     this.cachedRoot = null;
   }
 
+  /**
+   * @returns {GoogleAppsScript.Drive.Folder}
+   */
   root() {
     if (!this.cachedRoot) {
       const parents = DriveApp.getFileById(this.gateway.id).getParents();
@@ -673,36 +1065,73 @@ class InvoiceFolders {
     return this.cachedRoot;
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {GoogleAppsScript.Drive.Folder}
+   */
   forClient(clientName) {
     return InvoiceFolders.findOrCreateChild(this.root(), Text.toSafeFileName(clientName));
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {GoogleAppsScript.Drive.Folder}
+   */
   forClientStatements(clientName) {
     return InvoiceFolders.findOrCreateChild(this.forClient(clientName), DRIVE_FOLDERS.STATEMENTS);
   }
 
+  /**
+   * @param {GoogleAppsScript.Drive.Folder} parentFolder
+   * @param {string} folderName
+   * @returns {GoogleAppsScript.Drive.Folder}
+   */
   static findOrCreateChild(parentFolder, folderName) {
     const existing = parentFolder.getFoldersByName(folderName);
     return existing.hasNext() ? existing.next() : parentFolder.createFolder(folderName);
   }
 }
 
+/** Exports a sheet tab to PDF via the Sheets export API. */
 class PdfExporter {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {GoogleAppsScript.Drive.Folder} folder
+   * @param {string} clientName
+   * @param {string} invoiceNumber
+   * @returns {GoogleAppsScript.Drive.File}
+   */
   saveInvoice(sheet, folder, clientName, invoiceNumber) {
     const fileName = "Invoice_" + Text.toSafeFileName(clientName) + "_" + invoiceNumber + ".pdf";
     return this.save(sheet, folder, clientName, fileName);
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {GoogleAppsScript.Drive.Folder} folder
+   * @param {string} clientName
+   * @returns {GoogleAppsScript.Drive.File}
+   */
   saveStatement(sheet, folder, clientName) {
     const fileName = "Statement_" + Text.toSafeFileName(clientName) + ".pdf";
     PdfExporter.trashFilesNamed(folder, fileName);
     return this.save(sheet, folder, clientName, fileName);
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {GoogleAppsScript.Drive.Folder} folder
+   * @param {string} clientName
+   * @param {string} fileName
+   * @returns {GoogleAppsScript.Drive.File}
+   */
   save(sheet, folder, clientName, fileName) {
     const blob = this.exportSheet(sheet, clientName);
     blob.setName(fileName);
@@ -711,6 +1140,11 @@ class PdfExporter {
     return file;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {string} clientName
+   * @returns {GoogleAppsScript.Base.Blob}
+   */
   exportSheet(sheet, clientName) {
     DebugLog.write("pdf.export.start", { client: clientName, sheetName: sheet.getName(), sheetId: sheet.getSheetId() });
 
@@ -734,6 +1168,10 @@ class PdfExporter {
     return blob;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {string}
+   */
   exportUrl(sheet) {
     return "https://docs.google.com/spreadsheets/d/" + this.gateway.id + "/export?"
         + "format=pdf&gid=" + sheet.getSheetId()
@@ -741,6 +1179,10 @@ class PdfExporter {
         + "&printtitle=false&sheetnames=false&pagenum=UNDEFINED&fzr=false";
   }
 
+  /**
+   * @param {GoogleAppsScript.Drive.Folder} folder
+   * @param {string} fileName
+   */
   static trashFilesNamed(folder, fileName) {
     const existing = folder.getFilesByName(fileName);
     while (existing.hasNext()) {
@@ -754,13 +1196,23 @@ class PdfExporter {
  * Invoice generation
  * ========================================================================================================================================
  */
+/** Column layout discovered on a copied invoice template sheet. */
 class InvoiceTemplateLayout {
+  /**
+   * @param {number} headerRow
+   * @param {number} totalDueRow
+   * @param {InvoiceTemplateColumns} columns
+   */
   constructor(headerRow, totalDueRow, columns) {
     this.headerRow = headerRow;
     this.totalDueRow = totalDueRow;
     this.columns = columns;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {InvoiceTemplateLayout}
+   */
   static read(sheet) {
     const rows = InvoiceTemplateLayout.upperCaseCells(sheet);
     let headerRow = -1;
@@ -780,6 +1232,10 @@ class InvoiceTemplateLayout {
     return new InvoiceTemplateLayout(headerRow, totalDueRow, columns);
   }
 
+  /**
+   * @param {string[]} cells
+   * @returns {InvoiceTemplateColumns}
+   */
   static mapHeaderColumns(cells) {
     const headerToColumn = { "ITEM": "item", "JOB DESCRIPTION": "description", "UNITS": "units", "PRICE": "price", "TOTAL": "total" };
     const columns = {};
@@ -789,15 +1245,27 @@ class InvoiceTemplateLayout {
     return columns;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {number}
+   */
   static findFirstTotalDueRow(sheet) {
     const index = InvoiceTemplateLayout.upperCaseCells(sheet).findIndex(InvoiceTemplateLayout.isTotalDueRow);
     return index === -1 ? -1 : index + 1;
   }
 
+  /**
+   * @param {string[]} cells
+   * @returns {boolean}
+   */
   static isTotalDueRow(cells) {
     return cells.some(cell => cell.includes("TOTAL DUE"));
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @returns {string[][]}
+   */
   static upperCaseCells(sheet) {
     return sheet.getDataRange().getValues().map(row => row.map(cell => String(cell).trim().toUpperCase()));
   }
@@ -815,12 +1283,23 @@ class InvoiceTemplateLayout {
   }
 }
 
+/** Fills a copied invoice-template sheet and returns it for PDF export. */
 class InvoiceTemplateRenderer {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} templateSheet
+   */
   constructor(gateway, templateSheet) {
     this.gateway = gateway;
     this.templateSheet = templateSheet;
   }
 
+  /**
+   * @param {ClientInvoice} invoice
+   * @param {InvoiceRequest} request
+   * @param {string} periodLabel
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   render(invoice, request, periodLabel) {
     const sheet = this.copyTemplateAs(Text.toSafeFileName(`Invoice-${invoice.clientName}`));
 
@@ -833,6 +1312,10 @@ class InvoiceTemplateRenderer {
     return sheet;
   }
 
+  /**
+   * @param {string} sheetName
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   copyTemplateAs(sheetName) {
     this.gateway.deleteSheetsNamed(sheetName);
     this.gateway.flush();
@@ -846,6 +1329,10 @@ class InvoiceTemplateRenderer {
     return sheet;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {ClientInvoice} invoice
+   */
   writeLines(sheet, invoice) {
     const layout = InvoiceTemplateLayout.read(sheet);
     const lines = invoice.lines;
@@ -872,6 +1359,11 @@ class InvoiceTemplateRenderer {
     }
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {InvoiceTemplateLayout} layout
+   * @param {number} neededRows
+   */
   static resizeItemRows(sheet, layout, neededRows) {
     const availableRows = layout.availableItemRows;
     if (neededRows > availableRows) {
@@ -882,7 +1374,11 @@ class InvoiceTemplateRenderer {
   }
 }
 
+/** End-to-end invoice generation pipeline. */
 class InvoiceGenerationService {
+  /**
+   * @param {AppContext} context
+   */
   constructor(context) {
     this.gateway = context.gateway;
     this.worksheet = context.worksheet;
@@ -893,6 +1389,10 @@ class InvoiceGenerationService {
     this.notifier = context.notifier;
   }
 
+  /**
+   * @param {InvoiceRequest} request
+   * @returns {InvoiceGenerationResult}
+   */
   generate(request) {
     const workItems = this.findWorkToInvoice(request);
     const invoices = ClientInvoice.groupByClient(workItems);
@@ -918,6 +1418,10 @@ class InvoiceGenerationService {
     return result;
   }
 
+  /**
+   * @param {InvoiceRequest} request
+   * @returns {WorkItem[]}
+   */
   findWorkToInvoice(request) {
     const allItems = this.worksheet.findAll();
     const readyItems = allItems.filter(item => item.isReadyToInvoice(request.clientSelection, request.period));
@@ -933,6 +1437,10 @@ class InvoiceGenerationService {
     return readyItems;
   }
 
+  /**
+   * @param {ClientInvoice[]} invoices
+   * @param {string} periodLabel
+   */
   ensureNotAlreadyInvoiced(invoices, periodLabel) {
     const duplicates = this.reconciliation.findClientsAlreadyInvoiced(invoices.map(invoice => invoice.clientName), periodLabel);
     if (duplicates.length === 0) return;
@@ -941,6 +1449,12 @@ class InvoiceGenerationService {
     throw new UserFacingError("Invoices already exist for the following clients in period " + periodLabel + ":\n\n" + duplicates.join("\n"));
   }
 
+  /**
+   * @param {ClientInvoice} invoice
+   * @param {InvoiceRequest} request
+   * @param {string} periodLabel
+   * @param {InvoiceTemplateRenderer} renderer
+   */
   createPdf(invoice, request, periodLabel, renderer) {
     const folder = this.folders.forClient(invoice.clientName);
     invoice.assignNumber();
@@ -967,7 +1481,12 @@ class InvoiceGenerationService {
  * Weekly totals report
  * ========================================================================================================================================
  */
+/** Refreshes the weekly totals report sheet. */
 class WeeklyTotalsReport {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   * @param {WorksheetRepository} worksheet
+   */
   constructor(gateway, worksheet) {
     this.gateway = gateway;
     this.worksheet = worksheet;
@@ -993,6 +1512,10 @@ class WeeklyTotalsReport {
     report.autoResizeColumns(5, 4);
   }
 
+  /**
+   * @param {WorkItem[]} workItems
+   * @returns {WeeklyTotalRow[]}
+   */
   static totalsByWeek(workItems) {
     const weeksByLabel = new Map();
 
@@ -1013,6 +1536,9 @@ class WeeklyTotalsReport {
     return [...weeksByLabel.values()].sort((a, b) => a.sortKey - b.sortKey);
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   */
   static writeInvoiceTotalsSummary(sheet) {
     const statusRange = "'" + SHEET_NAMES.RECONCILIATION + "'!F2:F";
     const totalRange = "'" + SHEET_NAMES.RECONCILIATION + "'!D2:D";
@@ -1031,13 +1557,22 @@ class WeeklyTotalsReport {
  * Client statements
  * ========================================================================================================================================
  */
+/** Builds a temporary sheet used to export a client statement PDF. */
 class StatementSheet {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   */
   constructor(gateway) {
     this.gateway = gateway;
     this.columnCount = 6;
     this.headerRow = 4;
   }
 
+  /**
+   * @param {string} clientName
+   * @param {ReconciliationRecord[]} records
+   * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+   */
   build(clientName, records) {
     const sheet = this.gateway.recreateSheet(SHEET_NAMES.STATEMENT_TEMP);
     this.writeTitle(sheet, clientName);
@@ -1048,6 +1583,10 @@ class StatementSheet {
     return sheet;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {string} clientName
+   */
   writeTitle(sheet, clientName) {
     sheet.getRange("A1").setValue(clientName).setFontWeight("bold").setFontSize(14);
     sheet.getRange(1, 1, 1, this.columnCount).merge().setHorizontalAlignment("center");
@@ -1056,6 +1595,9 @@ class StatementSheet {
     sheet.getRange(2, 1, 1, this.columnCount).merge().setHorizontalAlignment("center");
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   */
   writeHeader(sheet) {
     sheet.getRange(this.headerRow, 1, 1, this.columnCount)
     .setValues([["Invoice", "Execution/Period Date", "Amount", "Due Date", "Status", "Paid Date"]])
@@ -1065,6 +1607,11 @@ class StatementSheet {
     .setHorizontalAlignment("center");
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {ReconciliationRecord[]} records
+   * @returns {number}
+   */
   writeRecords(sheet, records) {
     const firstDataRow = this.headerRow + 1;
     const rows = records.map(record => [
@@ -1083,6 +1630,11 @@ class StatementSheet {
     return firstDataRow + rows.length + 1;
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {number} footerRow
+   * @param {ReconciliationRecord[]} records
+   */
   writeOutstandingTotal(sheet, footerRow, records) {
     const outstanding = records.filter(record => !record.isPaid).reduce((sum, record) => sum + record.total, 0);
     sheet.getRange(footerRow, 1).setValue("Outstanding Amount:");
@@ -1092,6 +1644,10 @@ class StatementSheet {
     sheet.getRange(footerRow, 1, 1, this.columnCount).setBackground(COLORS.STATEMENT_FOOTER).setHorizontalAlignment("center");
   }
 
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {number} footerRow
+   */
   applyFinalStyling(sheet, footerRow) {
     const columnPadding = 40;
     sheet.getDataRange().setFontSize(12);
@@ -1106,7 +1662,11 @@ class StatementSheet {
   }
 }
 
+/** Exports client statement PDFs from reconciliation data. */
 class StatementReportService {
+  /**
+   * @param {AppContext} context
+   */
   constructor(context) {
     this.gateway = context.gateway;
     this.reconciliation = context.reconciliation;
@@ -1114,6 +1674,10 @@ class StatementReportService {
     this.pdfExporter = context.pdfExporter;
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {StatementFileResult|null}
+   */
   generateFor(clientName) {
     const records = this.reconciliation.findByClient(clientName);
     if (records.length === 0) return null;
@@ -1127,6 +1691,10 @@ class StatementReportService {
     return { folder, file };
   }
 
+  /**
+   * @param {string[]} clientNames
+   * @returns {GoogleAppsScript.Drive.File[]}
+   */
   generateForAll(clientNames) {
     return clientNames
     .map(clientName => this.generateFor(clientName))
@@ -1140,7 +1708,11 @@ class StatementReportService {
  * Bank reconciliation
  * ========================================================================================================================================
  */
+/** Matches bank-statement rows to pending invoices. */
 class BankReconciliationService {
+  /**
+   * @param {AppContext} context
+   */
   constructor(context) {
     this.clients = context.clients;
     this.reconciliation = context.reconciliation;
@@ -1187,6 +1759,11 @@ class BankReconciliationService {
     this.reconciliation.markPaid(paymentDatesByInvoiceNumber);
   }
 
+  /**
+   * @param {ReconciliationRecord[]} invoices
+   * @param {Client[]} clients
+   * @returns {InvoiceWithClient[]}
+   */
   static attachClients(invoices, clients) {
     const clientsByName = ClientRepository.indexByName(clients);
     return invoices
@@ -1200,11 +1777,19 @@ class BankReconciliationService {
  * Client notifications (email drafts and WhatsApp)
  * ========================================================================================================================================
  */
+/** Extracts emails and phone numbers from client contact text. */
 class ContactParser {
+  /**
+   * @returns {RegExp}
+   */
   static emailPattern() {
     return /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
   }
 
+  /**
+   * @param {string} contactDetails
+   * @returns {string[]}
+   */
   static recipientEmails(contactDetails) {
     const normalized = String(contactDetails || "").replace(/\uFF1B/g, ";");
     const allEmails = ContactParser.allEmails(normalized);
@@ -1222,16 +1807,28 @@ class ContactParser {
     return preferredPerSegment;
   }
 
+  /**
+   * @param {string} text
+   * @returns {string[]}
+   */
   static allEmails(text) {
     return Text.uniqueIgnoringCase(String(text || "").match(ContactParser.emailPattern()) || []);
   }
 
+  /**
+   * @param {string} segment
+   * @returns {string}
+   */
   static preferredEmailIn(segment) {
     const emails = String(segment || "").match(ContactParser.emailPattern()) || [];
     const irishEmail = emails.find(email => /\.ie$/i.test(email.split("@")[1] || ""));
     return irishEmail || emails[0] || "";
   }
 
+  /**
+   * @param {string} contactDetails
+   * @returns {string}
+   */
   static whatsAppPhone(contactDetails) {
     const withoutLabels = String(contactDetails || "").replace(/\([A-Za-z][^)]*\)/g, " ");
     const candidates = withoutLabels.match(/\+?\d[\d\s().-]{7,}\d/g) || [];
@@ -1243,6 +1840,10 @@ class ContactParser {
     return longest;
   }
 
+  /**
+   * @param {string} digits
+   * @returns {string}
+   */
   static toInternationalIrishNumber(digits) {
     if (!digits) return "";
 
@@ -1258,11 +1859,22 @@ class ContactParser {
   }
 }
 
+/** Fixed email and WhatsApp copy for invoice delivery. */
 class InvoiceMessages {
+  /**
+   * @param {string} clientName
+   * @param {string} invoiceNumber
+   * @param {string} periodLabel
+   * @returns {string}
+   */
   static emailSubject(clientName, invoiceNumber, periodLabel) {
     return "INVOICE - " + invoiceNumber + " - " + clientName + " - " + periodLabel;
   }
 
+  /**
+   * @param {string} clientName
+   * @returns {string}
+   */
   static emailBody(clientName) {
     return "Dear " + clientName + ",\n\n"
         + "Please find your invoice and statement attached.\n\n"
@@ -1285,6 +1897,11 @@ class InvoiceMessages {
         + "Best regards\n";
   }
 
+  /**
+   * @param {string} clientName
+   * @param {string} periodLabel
+   * @returns {string}
+   */
   static whatsApp(clientName, periodLabel) {
     return "Dear " + clientName + ",\n\n"
         + "Please find your invoice and report for the " + periodLabel + ".\n\n"
@@ -1293,17 +1910,31 @@ class InvoiceMessages {
         + "Ernando Reis";
   }
 
+  /**
+   * @param {string} phone
+   * @param {string} message
+   * @returns {string}
+   */
   static whatsAppLink(phone, message) {
     return "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
   }
 }
 
+/** Creates Gmail drafts and WhatsApp links after invoice generation. */
 class InvoiceNotifier {
+  /**
+   * @param {AppContext} context
+   */
   constructor(context) {
     this.clients = context.clients;
     this.statements = context.statements;
   }
 
+  /**
+   * @param {ClientInvoice[]} invoices
+   * @param {string} periodLabel
+   * @returns {string[]}
+   */
   createEmailDrafts(invoices, periodLabel) {
     const drafted = [];
     this.withContactableClients(invoices, (invoice, client) => {
@@ -1322,6 +1953,11 @@ class InvoiceNotifier {
     return drafted;
   }
 
+  /**
+   * @param {ClientInvoice[]} invoices
+   * @param {string} periodLabel
+   * @returns {WhatsAppLink[]}
+   */
   buildWhatsAppLinks(invoices, periodLabel) {
     const links = [];
     this.withContactableClients(invoices, (invoice, client) => {
@@ -1332,6 +1968,10 @@ class InvoiceNotifier {
     return links;
   }
 
+  /**
+   * @param {ClientInvoice[]} invoices
+   * @param {(invoice: ClientInvoice, client: Client) => void} action
+   */
   withContactableClients(invoices, action) {
     const clientsByName = ClientRepository.indexByName(this.clients.findAll());
     invoices.forEach(invoice => {
@@ -1346,6 +1986,7 @@ class InvoiceNotifier {
  * Application wiring
  * ========================================================================================================================================
  */
+/** Wires repositories and services for one script execution. */
 class AppContext {
   constructor() {
     this.gateway = SpreadsheetGateway.active();
@@ -1363,7 +2004,12 @@ class AppContext {
   }
 }
 
+/** Runs a menu handler with shared error handling. */
 class MenuAction {
+  /**
+   * @param {(context: AppContext) => *} action
+   * @returns {*}
+   */
   static run(action) {
     try {
       return action(new AppContext());
@@ -1382,19 +2028,33 @@ class MenuAction {
  * Views
  * ========================================================================================================================================
  */
+/** Small HTML fragments for dialog templates. */
 class Html {
+  /**
+   * @param {string[]} clientNames
+   * @returns {string}
+   */
   static clientOptions(clientNames) {
     return clientNames
     .map(name => '<option value="' + Text.escapeHtml(name) + '">' + Text.escapeHtml(name) + '</option>')
     .join("");
   }
 
+  /**
+   * @param {GoogleAppsScript.Drive.File} file
+   * @returns {string}
+   */
   static fileLink(file) {
     return '<a href="' + file.getUrl() + '" target="_blank" style="text-decoration: none;">📄 ' + file.getName() + '</a>';
   }
 }
 
+/** Invoice generation HTML for the modal dialog and web app. */
 class InvoiceFormView {
+  /**
+   * @param {InvoiceFormRenderOptions} options
+   * @returns {string}
+   */
   static render({ inDialog, clientNames }) {
     const heading = inDialog ? "" : `<h1>${Text.escapeHtml(APP.TITLE)}</h1>`;
     const closeButton = inDialog
@@ -1574,6 +2234,10 @@ class InvoiceFormView {
   `;
   }
 
+  /**
+   * @param {InvoiceGenerationResult} result
+   * @returns {InvoiceClientResult}
+   */
   static toClientResult(result) {
     return {
       folderUrl: result.folder.getUrl(),
@@ -1584,7 +2248,12 @@ class InvoiceFormView {
   }
 }
 
+/** Statement generation client picker dialog. */
 class StatementFormView {
+  /**
+   * @param {string[]} clientNames
+   * @returns {string}
+   */
   static render(clientNames) {
     return `
     <style>
@@ -1638,11 +2307,21 @@ class StatementFormView {
   }
 }
 
+/** Spreadsheet UI dialogs for pipeline results. */
 class ResultDialogs {
+  /**
+   * @param {string} html
+   * @param {string} title
+   * @param {number} width
+   * @param {number} height
+   */
   static show(html, title, width, height) {
     SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(html).setWidth(width).setHeight(height), title);
   }
 
+  /**
+   * @param {StatementFileResult} result
+   */
   static statementSaved({ folder, file }) {
     const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
         + '<p>Report saved to <a href="' + folder.getUrl() + '" target="_blank">report</a> folder.</p>'
@@ -1651,6 +2330,10 @@ class ResultDialogs {
     ResultDialogs.show(html, "Invoice Report Generated", 500, 150);
   }
 
+  /**
+   * @param {GoogleAppsScript.Drive.Folder} folder
+   * @param {GoogleAppsScript.Drive.File[]} files
+   */
   static statementsSaved(folder, files) {
     const items = files.map(file => '<li style="margin: 8px 0;">' + Html.fileLink(file) + '</li>').join("");
     const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
@@ -1659,6 +2342,9 @@ class ResultDialogs {
     ResultDialogs.show(html, "Statements Generated", 600, Math.min(150 + files.length * 30, 500));
   }
 
+  /**
+   * @param {string} url
+   */
   static mobileWebAppLink(url) {
     const html = '<div style="font-family: Arial, sans-serif; padding: 10px;">'
         + '<p>Open this link on your phone and add it to your home screen:</p>'
@@ -1720,6 +2406,14 @@ function generateInvoicesPrompt() {
   SpreadsheetApp.getUi().showModalDialog(html, "Generate Invoice");
 }
 
+/**
+ * @param {string} client
+ * @param {string} fromDate `yyyy-MM-dd`
+ * @param {string} toDate `yyyy-MM-dd`
+ * @param {string} status
+ * @param {string} paymentDate `yyyy-MM-dd`
+ * @returns {InvoiceClientResult}
+ */
 function generateInvoicesFromForm(client, fromDate, toDate, status, paymentDate) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(100)) {
