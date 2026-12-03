@@ -1034,7 +1034,7 @@ class WeeklyTotalsReport {
 class StatementSheet {
   constructor(gateway) {
     this.gateway = gateway;
-    this.columnCount = 5;
+    this.columnCount = 6;
     this.headerRow = 4;
   }
 
@@ -1058,7 +1058,7 @@ class StatementSheet {
 
   writeHeader(sheet) {
     sheet.getRange(this.headerRow, 1, 1, this.columnCount)
-    .setValues([["Invoice", "Amount", "Due Date", "Status", "Paid Date"]])
+    .setValues([["Invoice", "Execution/Period Date", "Amount", "Due Date", "Status", "Paid Date"]])
     .setFontWeight("bold")
     .setBackground(COLORS.STATEMENT_HEADER)
     .setFontColor(COLORS.STATEMENT_HEADER_TEXT)
@@ -1069,6 +1069,7 @@ class StatementSheet {
     const firstDataRow = this.headerRow + 1;
     const rows = records.map(record => [
       record.invoiceNumber,
+      record.period,
       record.total,
       SheetDates.formatIfDate(record.dueDateCell),
       record.status,
@@ -1077,7 +1078,7 @@ class StatementSheet {
 
     if (rows.length > 0) {
       sheet.getRange(firstDataRow, 1, rows.length, this.columnCount).setValues(rows).setHorizontalAlignment("center");
-      sheet.getRange(firstDataRow, 2, rows.length, 1).setNumberFormat(FORMATS.EUROS);
+      sheet.getRange(firstDataRow, 3, rows.length, 1).setNumberFormat(FORMATS.EUROS);
     }
     return firstDataRow + rows.length + 1;
   }
@@ -1085,8 +1086,9 @@ class StatementSheet {
   writeOutstandingTotal(sheet, footerRow, records) {
     const outstanding = records.filter(record => !record.isPaid).reduce((sum, record) => sum + record.total, 0);
     sheet.getRange(footerRow, 1).setValue("Outstanding Amount:");
-    sheet.getRange(footerRow, 2).setValue(outstanding).setNumberFormat(FORMATS.EUROS);
-    sheet.getRange(footerRow, 1, 1, 2).setFontWeight("bold");
+    sheet.getRange(footerRow, 3).setValue(outstanding).setNumberFormat(FORMATS.EUROS);
+    sheet.getRange(footerRow, 1, 1, 1).setFontWeight("bold");
+    sheet.getRange(footerRow, 3, 1, 1).setFontWeight("bold");
     sheet.getRange(footerRow, 1, 1, this.columnCount).setBackground(COLORS.STATEMENT_FOOTER).setHorizontalAlignment("center");
   }
 
@@ -1094,7 +1096,8 @@ class StatementSheet {
     const columnPadding = 40;
     sheet.getDataRange().setFontSize(12);
     sheet.getRange("A1").setFontSize(14);
-    sheet.getRange(footerRow, 1, 1, 2).setFontSize(12);
+    sheet.getRange(footerRow, 1, 1, 1).setFontSize(12);
+    sheet.getRange(footerRow, 3, 1, 1).setFontSize(12);
 
     sheet.autoResizeColumns(1, this.columnCount);
     for (let column = 1; column <= this.columnCount; column++) {
