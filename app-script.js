@@ -14,6 +14,7 @@ const APP = Object.freeze({
 const SHEET_NAMES = Object.freeze({
   WORKSHEET: "worksheet",
   WEEKLY_TOTALS: "report",
+  SCHEDULE: "schedule",
   INVOICE_TEMPLATE: "invoice-template",
   RECONCILIATION: "invoice-reconciliation",
   CLIENTS: "Clients",
@@ -39,6 +40,13 @@ const CLIENTS_COL = Object.freeze({
   CLIENT_NAME: 0,
   PAYMENT_IDENTIFICATION: 1,
   CONTACT_DETAILS: 2,
+  SCHEDULE: 4,
+});
+
+const CLIENT_SCHEDULE = Object.freeze({
+  WEEKLY: "weekly",
+  FORTNIGHTLY: "fortnightly",
+  MONTHLY: "monthly",
 });
 
 const BANK_STATEMENT_COL = Object.freeze({
@@ -379,6 +387,69 @@ class SheetDates {
     day.setDate(day.getDate() + 4 - isoDayOfWeek);
     return day;
   }
+
+  /**
+   * @param {Date} date
+   * @returns {Date}
+   */
+  static mondayOfWeekContaining(date) {
+    return SheetDates.isoWeekOf(date).monday;
+  }
+
+  /**
+   * @param {Date} monday
+   * @returns {Date[]}
+   */
+  static weekdaysMondayToFriday(monday) {
+    return [0, 1, 2, 3, 4].map(offset => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + offset));
+  }
+
+  /**
+   * @param {Date} earlier
+   * @param {Date} later
+   * @returns {number}
+   */
+  static wholeWeeksBetween(earlier, later) {
+    const dayMs = 86400000;
+    const start = Date.UTC(earlier.getFullYear(), earlier.getMonth(), earlier.getDate());
+    const end = Date.UTC(later.getFullYear(), later.getMonth(), later.getDate());
+    return Math.round((end - start) / dayMs / 7);
+  }
+
+  /**
+   * @param {Date} date
+   * @returns {number} ISO weekday (Monday = 1 … Sunday = 7).
+   */
+  static isoWeekday(date) {
+    const day = date.getDay();
+    return day === 0 ? 7 : day;
+  }
+
+  /**
+   * @param {Date} date
+   * @returns {number} Which occurrence of this weekday in the month (e.g. 2nd Tuesday → 2).
+   */
+  static nthWeekdayOfMonth(date) {
+    const weekday = date.getDay();
+    let count = 0;
+    for (let day = 1; day <= date.getDate(); day++) {
+      if (new Date(date.getFullYear(), date.getMonth(), day).getDay() === weekday) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * @param {Date} left
+   * @param {Date} right
+   * @returns {boolean}
+   */
+  static sameCalendarDay(left, right) {
+    return left.getFullYear() === right.getFullYear()
+        && left.getMonth() === right.getMonth()
+        && left.getDate() === right.getDate();
+  }
 }
 
 /***
@@ -636,17 +707,114 @@ class WorkItem {
   }
 }
 
+/** Visit frequency from Clients column D and worksheet execution history. */
+class ClientScheduleRules {
+  /**
+   * @param {*} value
+   * @returns {string}
+   */
+  static normalize(value) {
+    const text = Text.clean(value).toLowerCase();
+    if (text === CLIENT_SCHEDULE.WEEKLY) return CLIENT_SCHEDULE.WEEKLY;
+    if (text === CLIENT_SCHEDULE.FORTNIGHTLY) return CLIENT_SCHEDULE.FORTNIGHTLY;
+    if (text === CLIENT_SCHEDULE.MONTHLY) return CLIENT_SCHEDULE.MONTHLY;
+    return "";
+  }
+
+  /**
+   * @param {string} clientName
+   * @param {WorkItem[]} workItems
+   * @returns {number|null} ISO weekday (1 = Monday … 5 = Friday), or null when unknown.
+   */
+  static inferWeekday(clientName, workItems) {
+    const datedItems = workItems
+    .filter(item => Text.equalsIgnoringCase(item.client, clientName) && item.executionDate)
+  .filter(item => {
+    const weekday = SheetDates.isoWeekday(item.executionDate);
+    return weekday >= 1 && weekday <= 5;
+  });
+
+    if (datedItems.length === 0) return null;
+
+    const countByWeekday = new Map();
+    datedItems.forEach(item => {
+      const weekday = SheetDates.isoWeekday(item.executionDate);
+      countByWeekday.set(weekday, (countByWeekday.get(weekday) || 0) + 1);
+    });
+
+    let bestWeekday = null;
+    let bestCount = -1;
+    let bestLatest = null;
+
+    countByWeekday.forEach((count, weekday) => {
+      const latest = datedItems
+      .filter(item => SheetDates.isoWeekday(item.executionDate) === weekday)
+      .map(item => item.executionDate)
+      .sort((a, b) => b.getTime() - a.getTime())[0];
+
+      if (count > bestCount || (count === bestCount && latest > bestLatest)) {
+        bestCount = count;
+        bestWeekday = weekday;
+        bestLatest = latest;
+      }
+    });
+
+    return bestWeekday;
+  }
+
+  /**
+   * @param {string} clientName
+   * @param {WorkItem[]} workItems
+   * @returns {Date|null}
+   */
+  static anchorExecutionDate(clientName, workItems) {
+    return workItems
+    .filter(item => Text.equalsIgnoringCase(item.client, clientName) && item.executionDate)
+    .map(item => item.executionDate)
+    .sort((a, b) => b.getTime() - a.getTime())[0] || null;
+  }
+
+  /**
+   * @param {string} schedule
+   * @param {Date} visitDate Weekday in the target week.
+   * @param {Date} weekMonday ISO Monday of the target week.
+   * @param {Date} anchorExecution Latest worksheet execution for the client.
+   * @returns {boolean}
+   */
+  static isVisitDue(schedule, visitDate, weekMonday, anchorExecution) {
+    if (!schedule || !anchorExecution) return false;
+
+    const anchorMonday = SheetDates.mondayOfWeekContaining(anchorExecution);
+
+    if (schedule === CLIENT_SCHEDULE.WEEKLY) {
+      return true;
+    }
+
+    if (schedule === CLIENT_SCHEDULE.FORTNIGHTLY) {
+      return SheetDates.wholeWeeksBetween(anchorMonday, weekMonday) % 2 === 0;
+    }
+
+    if (schedule === CLIENT_SCHEDULE.MONTHLY) {
+      return SheetDates.nthWeekdayOfMonth(visitDate) === SheetDates.nthWeekdayOfMonth(anchorExecution);
+    }
+
+    return false;
+  }
+}
+
 /** Client directory record from the Clients sheet. */
 class Client {
   /**
    * @param {string} name
    * @param {string} paymentIdentification Text matched in bank descriptions.
    * @param {string} contactDetails Free-text contacts (email / phone).
+   * @param {string} scheduleNormalized `CLIENT_SCHEDULE` value or empty when unset.
    */
-  constructor(name, paymentIdentification, contactDetails) {
+  constructor(name, paymentIdentification, contactDetails, scheduleNormalized) {
     this.name = name;
     this.paymentIdentification = paymentIdentification;
     this.contactDetails = contactDetails;
+    this.schedule = scheduleNormalized;
   }
 
   get hasContactDetails() {
@@ -855,7 +1023,8 @@ class ClientRepository {
     .map(values => new Client(
         Text.clean(values[CLIENTS_COL.CLIENT_NAME]),
         Text.clean(values[CLIENTS_COL.PAYMENT_IDENTIFICATION]),
-        Text.clean(values[CLIENTS_COL.CONTACT_DETAILS])
+        Text.clean(values[CLIENTS_COL.CONTACT_DETAILS]),
+        ClientScheduleRules.normalize(values[CLIENTS_COL.SCHEDULE])
     ));
   }
 
@@ -1554,6 +1723,122 @@ class WeeklyTotalsReport {
 
 /***
  * ========================================================================================================================================
+ * Weekly client schedule
+ * ========================================================================================================================================
+ */
+/** Writes Mon–Fri client lists for the current and next week. */
+class WeeklyClientScheduleReport {
+  /**
+   * @param {SpreadsheetGateway} gateway
+   * @param {ClientRepository} clients
+   * @param {WorksheetRepository} worksheet
+   */
+  constructor(gateway, clients, worksheet) {
+    this.gateway = gateway;
+    this.clients = clients;
+    this.worksheet = worksheet;
+  }
+
+  refresh() {
+    const workItems = this.worksheet.findAll();
+    const clientList = this.clients.requireAll();
+    const today = new Date();
+    const thisWeekMonday = SheetDates.mondayOfWeekContaining(today);
+    const nextWeekMonday = new Date(thisWeekMonday.getFullYear(), thisWeekMonday.getMonth(), thisWeekMonday.getDate() + 7);
+
+    const sheet = this.gateway.findOrCreateSheet(SHEET_NAMES.SCHEDULE);
+    sheet.clear();
+    sheet.clearFormats();
+
+    const rows = [];
+    rows.push(...WeeklyClientScheduleReport.buildWeekSection("This week", thisWeekMonday, clientList, workItems));
+    rows.push(["", "", "", "", "", ""]);
+    rows.push(...WeeklyClientScheduleReport.buildWeekSection("Next week", nextWeekMonday, clientList, workItems));
+
+    if (rows.length === 0) return;
+
+    const columnCount = 6;
+    sheet.getRange(1, 1, rows.length, columnCount).setValues(rows);
+    sheet.setFrozenRows(1);
+    sheet.autoResizeColumns(1, columnCount);
+
+    WeeklyClientScheduleReport.boldTitleRows(sheet, rows);
+  }
+
+  /**
+   * @param {string} title
+   * @param {Date} weekMonday
+   * @param {Client[]} clientList
+   * @param {WorkItem[]} workItems
+   * @returns {Array<Array<string>>}
+   */
+  /**
+   * @param {string} name
+   * @param {string} schedule
+   * @returns {string}
+   */
+  static formatClientScheduleLabel(name, schedule) {
+    if (!schedule) return name;
+    return name + " - " + schedule.toUpperCase();
+  }
+
+  static buildWeekSection(title, weekMonday, clientList, workItems) {
+    const weekDays = SheetDates.weekdaysMondayToFriday(weekMonday);
+    const dayLabels = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    const clientsByDay = dayLabels.map(() => new Set());
+    const scheduleByName = new Map(clientList.map(client => [client.name.toLowerCase(), client.schedule]));
+
+    clientList.forEach(client => {
+      const weekday = ClientScheduleRules.inferWeekday(client.name, workItems);
+      if (weekday === null) return;
+
+      const visitDate = weekDays[weekday - 1];
+      const anchor = ClientScheduleRules.anchorExecutionDate(client.name, workItems);
+      if (!ClientScheduleRules.isVisitDue(client.schedule, visitDate, weekMonday, anchor)) return;
+
+      clientsByDay[weekday - 1].add(client.name);
+    });
+
+    workItems.forEach(item => {
+      if (!item.executionDate) return;
+      const columnIndex = weekDays.findIndex(day => SheetDates.sameCalendarDay(day, item.executionDate));
+      if (columnIndex !== -1) {
+        clientsByDay[columnIndex].add(item.client);
+      }
+    });
+
+    const sortedByDay = clientsByDay.map(nameSet =>
+      [...nameSet]
+      .sort(Text.compareNames)
+      .map(name => WeeklyClientScheduleReport.formatClientScheduleLabel(name, scheduleByName.get(name.toLowerCase()) || ""))
+    );
+    const bodyRowCount = Math.max(...sortedByDay.map(labels => labels.length), 0);
+    const headerRow = [title, ...dayLabels];
+    const dateRow = ["", ...weekDays.map(day => SheetDates.format(day))];
+
+    const bodyRows = [];
+    for (let row = 0; row < bodyRowCount; row++) {
+      bodyRows.push(["", ...sortedByDay.map(labels => labels[row] || "")]);
+    }
+
+    return [headerRow, dateRow, ...bodyRows];
+  }
+
+  /**
+   * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+   * @param {Array<Array<string>>} rows
+   */
+  static boldTitleRows(sheet, rows) {
+    rows.forEach((row, index) => {
+      if (row[0] === "This week" || row[0] === "Next week") {
+        sheet.getRange(index + 1, 1, 1, 6).setFontWeight("bold");
+      }
+    });
+  }
+}
+
+/***
+ * ========================================================================================================================================
  * Client statements
  * ========================================================================================================================================
  */
@@ -1997,6 +2282,7 @@ class AppContext {
     this.folders = new InvoiceFolders(this.gateway);
     this.pdfExporter = new PdfExporter(this.gateway);
     this.weeklyTotals = new WeeklyTotalsReport(this.gateway, this.worksheet);
+    this.weeklySchedule = new WeeklyClientScheduleReport(this.gateway, this.clients, this.worksheet);
     this.statements = new StatementReportService(this);
     this.notifier = new InvoiceNotifier(this);
     this.invoiceGeneration = new InvoiceGenerationService(this);
@@ -2380,6 +2666,7 @@ function onOpen() {
   .addItem('Statement - Generate', 'generateInvoiceReport')
   .addSeparator()
   .addItem('Worksheet - Refresh report', 'refreshWeeklyTotalsSheet')
+  .addItem('Schedule - Generate', 'generateWeeklySchedule')
   .addSeparator()
   .addItem('Reconcile - Update Statements', 'updateBankStatements')
   .addSeparator()
@@ -2467,6 +2754,10 @@ function processInvoiceReport(selectedClient) {
 
 function refreshWeeklyTotalsSheet() {
   MenuAction.run(context => context.weeklyTotals.refresh());
+}
+
+function generateWeeklySchedule() {
+  MenuAction.run(context => context.weeklySchedule.refresh());
 }
 
 function updateBankStatements() {
