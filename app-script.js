@@ -2672,8 +2672,6 @@ function onOpen() {
   .addSeparator()
   .addItem('Reconcile - Update Paid Invoices', 'updatePaidInvoices')
   .addSeparator()
-  .addItem('Mobile - Web app link', 'showMobileWebAppLink')
-  .addSeparator()
   .addItem('Script version', 'showScriptInstallVersion')
   .addToUi();
 }
