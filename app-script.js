@@ -5,8 +5,8 @@
  */
 const APP = Object.freeze({
   TITLE: "Obama Finance",
-  SCRIPT_INSTALL_VERSION: "2026.12.11-github-pages-pwa",
-  FAVICON_BASE: "https://raw.githubusercontent.com/apssouza22/obama-revenue/refs/heads/main/favicon_io",
+  SCRIPT_INSTALL_VERSION: "2026.12.11-icons-webapp",
+  ICONS_BASE: "https://raw.githubusercontent.com/apssouza22/obama-revenue/refs/heads/main/webapp/icons",
   PWA_LAUNCHER_URL: "https://apssouza22.github.io/obama-revenue/",
   DEBUG_PREFIX: "[ObamaFinance:Invoice]",
   LEGACY_MOBILE_TRIGGER_HANDLER: "handleMobileSheetEdit",
@@ -2337,14 +2337,14 @@ class Html {
   }
 }
 
-/** Favicon and PWA assets for the deployed web app (hosted on GitHub raw). */
+/** Icons for the deployed web app (hosted in `webapp/icons` on GitHub). */
 class WebAppFavicons {
   /**
    * @param {string} fileName
    * @returns {string}
    */
   static url(fileName) {
-    return APP.FAVICON_BASE + "/" + fileName;
+    return APP.ICONS_BASE + "/" + fileName;
   }
 
   /**
@@ -2352,7 +2352,7 @@ class WebAppFavicons {
    * @returns {string}
    */
   static shortcutIconUrl() {
-    return WebAppFavicons.url("android-chrome-192x192.png");
+    return WebAppFavicons.url("icon-192.png");
   }
 }
 

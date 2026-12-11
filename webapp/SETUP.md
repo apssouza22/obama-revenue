@@ -15,14 +15,14 @@ Install from that URL (not from `script.google.com`).
 1. Push this repo to GitHub (`apssouza22/obama-revenue`).
 2. On GitHub: **Repository → Settings → Pages**.
 3. **Build and deployment → Source**: Deploy from a branch.
-4. **Branch**: `main`, folder **`/docs`**, then **Save**.
+4. **Branch**: `main`, folder **`/webapp`**, then **Save**.
 5. Wait 1–2 minutes; refresh the Pages settings page for the live URL.
 
 ## Deploy script updates
 
 1. Copy `app-script.js` into the Apps Script project (must include `setXFrameOptionsMode(ALLOWALL)` on `doGet` so this site can embed the web app).
 2. **Deploy → Manage deployments** → edit the web app → **New version** → Deploy.
-3. If the exec URL ever changes, update `WEB_APP_URL` in `docs/index.html` and push again.
+3. If the exec URL ever changes, update `WEB_APP_URL` in `webapp/index.html` and push again.
 
 ## Install on Android
 
