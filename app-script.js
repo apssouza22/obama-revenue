@@ -5,7 +5,8 @@
  */
 const APP = Object.freeze({
   TITLE: "Obama Finance",
-  SCRIPT_INSTALL_VERSION: "2026.11.15-oo-refactor",
+  SCRIPT_INSTALL_VERSION: "2026.12.11-android-icon-192",
+  FAVICON_BASE: "https://raw.githubusercontent.com/apssouza22/obama-revenue/refs/heads/main/favicon_io",
   DEBUG_PREFIX: "[ObamaFinance:Invoice]",
   LEGACY_MOBILE_TRIGGER_HANDLER: "handleMobileSheetEdit",
   ALL_CLIENTS: "all",
@@ -2335,6 +2336,25 @@ class Html {
   }
 }
 
+/** Favicon and PWA assets for the deployed web app (hosted on GitHub raw). */
+class WebAppFavicons {
+  /**
+   * @param {string} fileName
+   * @returns {string}
+   */
+  static url(fileName) {
+    return APP.FAVICON_BASE + "/" + fileName;
+  }
+
+  /**
+   * Browser tab and Android home-screen shortcut via {@link HtmlOutput#setFaviconUrl} (use ~192px PNG).
+   * @returns {string}
+   */
+  static shortcutIconUrl() {
+    return WebAppFavicons.url("android-chrome-192x192.png");
+  }
+}
+
 /** Invoice generation HTML for the modal dialog and web app. */
 class InvoiceFormView {
   /**
@@ -2342,11 +2362,10 @@ class InvoiceFormView {
    * @returns {string}
    */
   static render({ inDialog, clientNames }) {
-    const heading = inDialog ? "" : `<h1>${Text.escapeHtml(APP.TITLE)}</h1>`;
+    const heading = inDialog ? "" : `<h1>Generate Invoice v1</h1>`;
     const closeButton = inDialog
         ? '<button type="button" class="btn-secondary" onclick="google.script.host.close()">Close</button>'
         : "";
-
     return `
     <style>
       body { font-family: Arial, sans-serif; margin: 0; padding: 16px; background: #f5f5f5; color: #222; }
@@ -2680,7 +2699,10 @@ function doGet() {
   const clientNames = ClientRepository.sortedNames(new AppContext().clients.findAll());
   return HtmlService.createHtmlOutput(InvoiceFormView.render({ inDialog: false, clientNames }))
   .setTitle(APP.TITLE)
-  .addMetaTag("viewport", "width=device-width, initial-scale=1");
+  .setFaviconUrl(WebAppFavicons.shortcutIconUrl())
+  .addMetaTag("viewport", "width=device-width, initial-scale=1")
+  .addMetaTag("mobile-web-app-capable", "yes")
+  .addMetaTag("apple-mobile-web-app-capable", "yes");
 }
 
 function generateInvoicesPrompt() {
