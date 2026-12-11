@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#4a86c8" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Obama Finance" />
+    <title>Obama Finance</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+    <link rel="apple-touch-icon" href="icons/icon-192.png" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #f5f5f5;
+      }
+      #app {
+        border: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #fallback {
+        box-sizing: border-box;
+        padding: 24px;
+        font-family: Arial, sans-serif;
+        line-height: 1.5;
+      }
+      #fallback a {
+        color: #1a5fb4;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe
+      id="app"
+      title="Obama Finance"
+      referrerpolicy="no-referrer-when-downgrade"
+      allow="clipboard-read; clipboard-write"
+    ></iframe>
+    <noscript>
+      <div id="fallback">
+        <p>JavaScript is required to load the invoice app.</p>
+      </div>
+    </noscript>
+    <script>
+      (function () {
+        var WEB_APP_URL =
+          "https://script.google.com/macros/s/AKfycbxbKjmYDnHtL-Wh73BMQuzBI1Fs_catnqGBlDgssyvVQU33FOsRZZKek6EpiT4itjV5wQ/exec";
+        var frame = document.getElementById("app");
+        frame.src = WEB_APP_URL;
+        frame.addEventListener("error", function () {
+          document.body.innerHTML =
+            '<div id="fallback"><p>Could not load the app. Open it directly:</p><p><a href="' +
+            WEB_APP_URL +
+            '">Obama Finance web app</a></p></div>';
+        });
+      })();
+    </script>
+  </body>
+</html>

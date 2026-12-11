@@ -5,8 +5,9 @@
  */
 const APP = Object.freeze({
   TITLE: "Obama Finance",
-  SCRIPT_INSTALL_VERSION: "2026.12.11-android-icon-192",
+  SCRIPT_INSTALL_VERSION: "2026.12.11-github-pages-pwa",
   FAVICON_BASE: "https://raw.githubusercontent.com/apssouza22/obama-revenue/refs/heads/main/favicon_io",
+  PWA_LAUNCHER_URL: "https://apssouza22.github.io/obama-revenue/",
   DEBUG_PREFIX: "[ObamaFinance:Invoice]",
   LEGACY_MOBILE_TRIGGER_HANDLER: "handleMobileSheetEdit",
   ALL_CLIENTS: "all",
@@ -2702,7 +2703,8 @@ function doGet() {
   .setFaviconUrl(WebAppFavicons.shortcutIconUrl())
   .addMetaTag("viewport", "width=device-width, initial-scale=1")
   .addMetaTag("mobile-web-app-capable", "yes")
-  .addMetaTag("apple-mobile-web-app-capable", "yes");
+  .addMetaTag("apple-mobile-web-app-capable", "yes")
+  .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
 function generateInvoicesPrompt() {
