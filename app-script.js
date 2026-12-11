@@ -635,6 +635,12 @@ class InvoicePeriod {
     return from === to ? "EXECUTION DATE: " + from : "PERIOD:" + from + " – " + to;
   }
 
+  get statementLabel() {
+    const from = SheetDates.format(this.from);
+    const to = SheetDates.format(this.to);
+    return from === to ? from : from + " – " + to;
+  }
+
   describe() {
     return `${this.from.toLocaleDateString()} – ${this.to.toLocaleDateString()}`;
   }
@@ -1468,16 +1474,16 @@ class InvoiceTemplateRenderer {
   /**
    * @param {ClientInvoice} invoice
    * @param {InvoiceRequest} request
-   * @param {string} periodLabel
+   * @param {string} statementPeriodLabel Date-only period for `{{PERIOD}}` on the invoice sheet
    * @returns {GoogleAppsScript.Spreadsheet.Sheet}
    */
-  render(invoice, request, periodLabel) {
+  render(invoice, request, statementPeriodLabel) {
     const sheet = this.copyTemplateAs(Text.toSafeFileName(`Invoice-${invoice.clientName}`));
 
     sheet.createTextFinder("{{CLIENT_NAME}}").replaceAllWith(invoice.clientName);
     sheet.createTextFinder("{{DUE_DATE}}").replaceAllWith(request.dueDateLabel);
     sheet.createTextFinder("{{INVOICE_NUMBER}}").replaceAllWith(invoice.number);
-    sheet.createTextFinder("{{PERIOD}}").replaceAllWith(periodLabel || "");
+    sheet.createTextFinder("{{PERIOD}}").replaceAllWith(statementPeriodLabel || "");
 
     this.writeLines(sheet, invoice);
     return sheet;
@@ -1571,7 +1577,7 @@ class InvoiceGenerationService {
     this.ensureNotAlreadyInvoiced(invoices, periodLabel);
 
     const renderer = new InvoiceTemplateRenderer(this.gateway, this.gateway.requireSheet(SHEET_NAMES.INVOICE_TEMPLATE));
-    invoices.forEach(invoice => this.createPdf(invoice, request, periodLabel, renderer));
+    invoices.forEach(invoice => this.createPdf(invoice, request, request.period.statementLabel, renderer));
 
     this.reconciliation.appendInvoices(invoices, periodLabel, request);
     const sentCount = this.worksheet.markAsSent(workItems);
@@ -1623,16 +1629,16 @@ class InvoiceGenerationService {
   /**
    * @param {ClientInvoice} invoice
    * @param {InvoiceRequest} request
-   * @param {string} periodLabel
+   * @param {string} statementPeriodLabel
    * @param {InvoiceTemplateRenderer} renderer
    */
-  createPdf(invoice, request, periodLabel, renderer) {
+  createPdf(invoice, request, statementPeriodLabel, renderer) {
     const folder = this.folders.forClient(invoice.clientName);
     invoice.assignNumber();
     let sheet = null;
 
     try {
-      sheet = renderer.render(invoice, request, periodLabel);
+      sheet = renderer.render(invoice, request, statementPeriodLabel);
       this.gateway.flush();
       invoice.pdfFile = this.pdfExporter.saveInvoice(sheet, folder, invoice.clientName, invoice.number);
     } catch (err) {

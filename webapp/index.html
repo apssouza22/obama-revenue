@@ -64,38 +64,105 @@
     </style>
   </head>
   <body>
-    <div class="card">
+    <div class="card" id="launcherCard" hidden>
       <h1>Obama Finance</h1>
-      <p id="lead">
-        Open the invoice app in a full window so Google sign-in works for you and anyone you share this link with.
-      </p>
-      <a class="btn" id="openApp" href="#">Open app</a>
+      <a class="btn" id="openApp" href="#">Open generate invoice form</a>
       <p class="hint" id="installHint">
-        Tip: use Chrome <strong>Install app</strong> on this page for a home-screen icon. After install, opening the shortcut takes you straight to the app.
+        On Android, open this page in <strong>Chrome</strong>, then menu → <strong>Install app</strong> (or <strong>Install Obama Finance</strong>).
+        Use the icon from the app drawer—not a bookmark shortcut to <code>script.google.com</code>.
+        After install, the shortcut should open the invoice form without this screen.
       </p>
     </div>
     <script>
       (function () {
         var WEB_APP_URL =
           "https://script.google.com/macros/s/AKfycbzkOMCXwb3b8bPLkJvNyAt6UerEXi1QqFuquW4OJSnTPZ94YJDC3nS4T2cKiv4foj8r5A/exec";
+        var STORAGE_INSTALLED = "obamaFinancePwaInstalled";
+        var STORAGE_LAUNCHED = "obamaFinancePwaLaunched";
+        var DISPLAY_MODES = ["standalone", "fullscreen", "minimal-ui", "window-controls-overlay"];
+
+        function readStorage(key) {
+          try {
+            return window.localStorage.getItem(key);
+          } catch (err) {
+            return null;
+          }
+        }
+
+        function writeStorage(key, value) {
+          try {
+            window.localStorage.setItem(key, value);
+          } catch (err) {}
+        }
+
+        function isStandaloneDisplayMode() {
+          return DISPLAY_MODES.some(function (mode) {
+            return window.matchMedia("(display-mode: " + mode + ")").matches;
+          });
+        }
 
         function isInstalledPwa() {
-          return (
-            window.matchMedia("(display-mode: standalone)").matches ||
-            window.navigator.standalone === true
-          );
+          if (window.navigator.standalone === true) return true;
+          if (isStandaloneDisplayMode()) return true;
+          if (readStorage(STORAGE_INSTALLED) === "1") return true;
+          if (readStorage(STORAGE_LAUNCHED) === "1") return true;
+          return false;
+        }
+
+        function launchApp() {
+          window.location.replace(WEB_APP_URL);
+        }
+
+        function showLauncher() {
+          document.getElementById("launcherCard").hidden = false;
+        }
+
+        function markInstalled() {
+          writeStorage(STORAGE_INSTALLED, "1");
+        }
+
+        function markLaunched() {
+          writeStorage(STORAGE_LAUNCHED, "1");
+        }
+
+        function checkInstalledRelatedApps() {
+          if (!("getInstalledRelatedApps" in navigator)) return Promise.resolve(false);
+          return navigator
+            .getInstalledRelatedApps()
+            .then(function (apps) {
+              return apps.length > 0;
+            })
+            .catch(function () {
+              return false;
+            });
         }
 
         document.getElementById("openApp").href = WEB_APP_URL;
 
         document.getElementById("openApp").addEventListener("click", function (event) {
           event.preventDefault();
+          markLaunched();
           window.location.assign(WEB_APP_URL);
         });
 
+        window.addEventListener("appinstalled", function () {
+          markInstalled();
+          launchApp();
+        });
+
         if (isInstalledPwa()) {
-          window.location.replace(WEB_APP_URL);
+          launchApp();
+          return;
         }
+
+        checkInstalledRelatedApps().then(function (installed) {
+          if (installed) {
+            markInstalled();
+            launchApp();
+            return;
+          }
+          showLauncher();
+        });
       })();
     </script>
   </body>

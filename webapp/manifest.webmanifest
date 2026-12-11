@@ -1,10 +1,10 @@
 {
-  "id": "/obama-revenue/",
+  "id": "https://apssouza22.github.io/obama-revenue/webapp/",
   "name": "Obama Finance",
   "short_name": "Obama Finance",
   "description": "Generate invoices and manage Obama Finance from your phone.",
-  "start_url": "./",
-  "scope": "./",
+  "start_url": "https://apssouza22.github.io/obama-revenue/webapp/",
+  "scope": "https://apssouza22.github.io/obama-revenue/webapp/",
   "display": "standalone",
   "background_color": "#f5f5f5",
   "theme_color": "#4a86c8",
